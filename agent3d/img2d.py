@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-from .core import P, ToolError, cache_dir, require, tool
+from .core import SETUP_SH, P, ToolError, cache_dir, require, tool
 from . import meshio, shapes
 
 MAX_SIDE = 1024
@@ -154,11 +154,11 @@ def estimate_depth(im):
     """Relative inverse depth in [0,1] (1 = nearest), same HxW as the image."""
     global _depth_pipe
     os.environ.setdefault("HF_HOME", cache_dir("hf"))
-    require("torch", "bash setup.sh --with-ml")
-    tr = require("transformers", "bash setup.sh --with-ml")
+    require("torch", f"bash {SETUP_SH} --with-ml")
+    tr = require("transformers", f"bash {SETUP_SH} --with-ml")
     import torch
 
-    torch.set_num_threads(max(1, os.cpu_count() or 1))
+    torch.set_num_threads(os.cpu_count() or 1)
     if _depth_pipe is None:
         try:
             _depth_pipe = tr.pipeline("depth-estimation", model=DEPTH_MODEL, device="cpu")
@@ -229,16 +229,11 @@ def relief(input, out, width, depth, grid, mask, solid, base, smooth):
         n = len(Vt)
         Vb = Vt.copy()
         Vb[:, 2] = -base * width
-        e_sorted = np.sort(np.r_[Ft[:, [0, 1]], Ft[:, [1, 2]], Ft[:, [2, 0]]], axis=1)
-        uniq, cnt = np.unique(e_sorted, axis=0, return_counts=True)
-        boundary = set(map(tuple, uniq[cnt == 1]))
-        walls = []
-        for f in Ft:
-            for i0, i1 in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0])):
-                if (min(i0, i1), max(i0, i1)) in boundary:
-                    walls.append([i1, i0, i0 + n])
-                    walls.append([i1, i0 + n, i1 + n])
-        Fall = np.r_[Ft, Ft[:, ::-1] + n, np.array(walls, dtype=int).reshape(-1, 3)]
+        directed = np.r_[Ft[:, [0, 1]], Ft[:, [1, 2]], Ft[:, [2, 0]]]
+        _, inv, cnt = np.unique(np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True)
+        i0, i1 = directed[cnt[inv.ravel()] == 1].T  # boundary edges keep the top face's winding
+        walls = np.r_[np.c_[i1, i0, i0 + n], np.c_[i1, i0 + n, i1 + n]]
+        Fall = np.r_[Ft, Ft[:, ::-1] + n, walls]
         mesh = trimesh.Trimesh(np.r_[Vt, Vb], Fall, process=False)
         if mesh.is_watertight:
             mesh.fix_normals()

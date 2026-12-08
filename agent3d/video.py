@@ -48,8 +48,8 @@ def _ffprobe_fps(path):
 def frames(input, out_dir, count, oversample, max_size):
     import cv2
 
-    if not shutil.which("ffmpeg"):
-        raise ToolError("DEPENDENCY_MISSING", "ffmpeg not on PATH")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):  # ffprobe missing used to surface as FileNotFoundError/INTERNAL
+        raise ToolError("DEPENDENCY_MISSING", "ffmpeg/ffprobe not on PATH")
     dur = _ffprobe_duration(input)
     n = count * oversample
     fps = n / max(dur, 1e-3)
@@ -168,7 +168,7 @@ def sfm(input, out_dir, matcher, max_image_size, single_camera, frames, max_feat
     ply = os.path.join(out_dir, "sparse_points.ply")
     rec.export_PLY(ply)
     cams = []
-    for iid, img in rec.images.items():
+    for img in rec.images.values():
         if not img.has_pose:
             continue
         cfw = img.cam_from_world() if callable(img.cam_from_world) else img.cam_from_world

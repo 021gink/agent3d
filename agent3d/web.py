@@ -19,8 +19,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 
-from .core import P, ToolError, cache_dir, tool
+from .core import SETUP_SH, P, ToolError, cache_dir, tool
 from . import looks
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_assets")
@@ -98,7 +99,7 @@ def render_web(input, out, rig, mode, views, width, height, background, framing,
         raise ToolError("DEPENDENCY_MISSING", "node not on PATH", hint="install Node.js >= 18")
     nm, td3 = node_modules(), three_dir()
     if not nm or not td3:
-        raise ToolError("DEPENDENCY_MISSING", "playwright/three not installed", hint="bash setup.sh --with-web (or set A3D_WEB_NODE_MODULES)")
+        raise ToolError("DEPENDENCY_MISSING", "playwright/three not installed", hint=f"bash {SETUP_SH} --with-web (or set A3D_WEB_NODE_MODULES)")
     names = VIEW_SETS[views]
     tmp = tempfile.mkdtemp(prefix="a3d_web_")
     try:
@@ -207,13 +208,14 @@ def web_package(input, out_dir, rig, title, background, autorotate, offline):
     src_three = three_dir()
     vendor = offline == "true" or (offline == "auto" and src_three is not None)
     if offline == "true" and not src_three:
-        raise ToolError("DEPENDENCY_MISSING", "three.js not installed locally", hint="setup.sh --with-web, or offline=false for the CDN")
+        raise ToolError("DEPENDENCY_MISSING", "three.js not installed locally", hint=f"bash {SETUP_SH} --with-web, or offline=false for the CDN")
     os.makedirs(os.path.join(out_dir, "model"), exist_ok=True)
     model_name = os.path.basename(input)
     model_dst = os.path.join(out_dir, "model", model_name)
-    shutil.copyfile(input, model_dst)
+    if not (os.path.exists(model_dst) and os.path.samefile(input, model_dst)):  # re-packaging in place: SameFileError
+        shutil.copyfile(input, model_dst)
     cfg = _config(rig, "beauty", background, title or os.path.splitext(model_name)[0], autorotate)
-    cfg["model"] = f"model/{model_name}"
+    cfg["model"] = f"model/{urllib.parse.quote(model_name)}"  # '#', '?', '%' in a file name broke the fetch URL
     with open(os.path.join(ASSETS, "index.html"), encoding="utf-8") as f:
         html = f.read()
     cfg_js = json.dumps(cfg).replace("</", "<\\/")
@@ -223,7 +225,8 @@ def web_package(input, out_dir, rig, title, background, autorotate, offline):
         html = html.replace("<title>agent3d viewer</title>", f"<title>{safe}</title>")
     bg = (cfg.get("background") or cfg["rig"]["web"].get("background", "#cfd1d4"))
     html = html.replace("--bg: #cfd1d4", f"--bg: {bg}")
-    viewer_js = open(os.path.join(ASSETS, "viewer.js"), encoding="utf-8").read()
+    with open(os.path.join(ASSETS, "viewer.js"), encoding="utf-8") as f:
+        viewer_js = f.read()
     copied = []
     if vendor:
         copied = _vendor_three(src_three, os.path.join(out_dir, "three"))

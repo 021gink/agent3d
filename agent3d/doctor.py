@@ -66,8 +66,6 @@ def _osmesa_ok():
         r = pyrender.OffscreenRenderer(32, 32)
         _, d = r.render(s)
         r.delete()
-        from OpenGL.GL import GL_RENDERER, glGetString  # noqa: F401
-
         return bool((d > 0).any())
     except Exception:
         return False

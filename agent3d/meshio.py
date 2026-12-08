@@ -131,7 +131,6 @@ def save(obj, path: str) -> list[str]:
 
 def edges_info(mesh) -> tuple[int, int]:
     """(boundary_edges, nonmanifold_edges) computed from face adjacency counts."""
-    trimesh = _trimesh()
     if len(mesh.faces) == 0:
         return 0, 0
     e = np.sort(mesh.edges, axis=1)

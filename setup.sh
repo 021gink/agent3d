@@ -181,7 +181,9 @@ if [[ $WITH_TRIPOSR == 1 ]]; then
 fi
 
 if [[ $WITH_BLENDER == 1 && ! -x "$A3D_HOME/blender/blender" ]]; then
-  F=$(curl -s "https://download.blender.org/release/Blender$BLENDER_SERIES/" | grep -oE "blender-$BLENDER_SERIES\.[0-9]+-linux-x64\.tar\.xz" | sort -uV | tail -1)
+  # `|| true`: under pipefail a failed listing/grep would otherwise abort setup with no message.
+  F=$(curl -s "https://download.blender.org/release/Blender$BLENDER_SERIES/" | grep -oE "blender-$BLENDER_SERIES\.[0-9]+-linux-x64\.tar\.xz" | sort -uV | tail -1 || true)
+  [[ -n "$F" ]] || { say "ERROR: could not find a Blender $BLENDER_SERIES linux-x64 release on download.blender.org"; exit 9; }
   say "downloading $F"
   curl -sSfL -o "$A3D_HOME/blender.tar.xz" "https://download.blender.org/release/Blender$BLENDER_SERIES/$F"
   tar -xf "$A3D_HOME/blender.tar.xz" -C "$A3D_HOME" && rm "$A3D_HOME/blender.tar.xz"

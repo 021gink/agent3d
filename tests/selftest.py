@@ -22,14 +22,14 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 A3D = os.path.join(ROOT, "bin", "a3d")
 sys.path.insert(0, ROOT)
 
-EXIT = {"BAD_ARGS": 2, "INPUT_NOT_FOUND": 3, "INPUT_INVALID": 4, "DEPENDENCY_MISSING": 5,
-        "EXTERNAL_UNAVAILABLE": 6, "RESOURCE_LIMIT": 7, "PROCESSING_FAILED": 8, "TIMEOUT": 9}
+from agent3d.core import EXIT_CODES as EXIT  # noqa: E402  (single source of truth for the exit-code contract)
 
 # Dependencies probed through sys.doctor (stats.modules / stats.capabilities). Everything not listed in OPTIONAL
 # ships with the core requirements.txt.
@@ -253,7 +253,7 @@ def cases(o, quick):
         lambda r: assert_(r["stats"]["three"]["textures"] > 0 and r["stats"]["three"]["meshes_without_uv"] == 0, "baked maps reach three.js"))
     add("web_render_stl", "render.web", {"input": j("extrude.stl"), "out": j("x.png")}, "INPUT_INVALID", None)
     add("web_package", "web.package", {"input": j("gear.glb"), "out_dir": j("gear_site"), "offline": "false"}, None,
-        lambda r: assert_("cdn.jsdelivr.net" in open(r["outputs"][0]).read(), "CDN importmap"))
+        lambda r: assert_("cdn.jsdelivr.net" in Path(r["outputs"][0]).read_text(encoding="utf-8"), "CDN importmap"))
     add("pipe", "pipe.run", {"workdir": j("pipe"), "steps": [
         {"id": "p", "tool": "gen.primitive", "args": {"shape": "rounded_box", "size": "0.2,0.1,0.1", "bevel": 0.01, "out": "p.glb"}},
         {"tool": "qa.check", "args": {"input": "${p.outputs.0}"}}]}, None,

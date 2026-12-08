@@ -13,4 +13,5 @@ export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-osmesa}"
 [[ -f "$A3D_HOME/env.sh" ]] && . "$A3D_HOME/env.sh"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONHASHSEED=0
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$(nproc)}"
 exec "$PY" -m agent3d.mcp_server "$@"

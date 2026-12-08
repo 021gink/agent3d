@@ -59,7 +59,7 @@ def _resolved_rig(name: str, ground: str | None, background: str | None) -> dict
     if ground:
         r["ground"]["type"] = ground
     if background:
-        looks._norm_hex(background)
+        background = looks._norm_hex(background)
         r["ground"]["color"] = background
         if r["world"].get("type") == "gradient":
             r["world"]["top"] = background

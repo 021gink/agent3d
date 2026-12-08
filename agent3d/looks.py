@@ -84,7 +84,7 @@ ROLE_KEYWORDS: dict[str, list[str]] = {
     "fastener": ["bolt", "screw", "nut", "rivet", "washer", "pin", "stud", "fastener"],
     "rubber": ["tire", "tyre", "grip", "gasket", "seal", "foot", "feet", "bumper", "oring", "o_ring", "hose", "cable"],
     "glass": ["glass", "lens", "window", "visor", "screen", "dome", "bulb"],
-    "emissive": ["light", "led", "lamp", "glow", "indicator", "display"],
+    "emissive": ["light", "headlight", "taillight", "led", "lamp", "glow", "indicator", "display"],
     "trim": ["trim", "frame", "rail", "bracket", "hinge", "rim", "bezel", "edge", "handle"],
     "accent": ["accent", "button", "knob", "cap", "logo", "badge", "stripe", "dial"],
     "mechanical": ["gear", "shaft", "axle", "spring", "bearing", "piston", "pipe", "valve", "flange", "hub"],
@@ -229,10 +229,19 @@ def resolve_material(spec) -> dict:
     raise ToolError("BAD_ARGS", f"material spec must be a preset name, '#rrggbb' or object, got {type(spec).__name__}")
 
 
+def _keyword_hit(tokens: list[str], joined: str, w: str) -> bool:
+    if "_" in w:
+        return f"_{w}_" in joined
+    # Short keywords (pin, nut, led, cap, rim, hub) only match whole words: as substrings they hit
+    # "spinner", "donut", "angled_bracket", "capsule". Longer ones may prefix compounds ("gearbox").
+    return any(t == w or t in (w + "s", w + "es") or (len(w) >= 4 and t.startswith(w)) for t in tokens)
+
+
 def role_for(name: str) -> str:
-    n = name.lower()
+    tokens = re.findall(r"[a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower())
+    joined = "_" + "_".join(tokens) + "_"
     for role, words in ROLE_KEYWORDS.items():
-        if any(w in n for w in words):
+        if any(_keyword_hit(tokens, joined, w) for w in words):
             return role
     return "body"
 
@@ -299,12 +308,3 @@ def kelvin_to_rgb(k: float) -> tuple[float, float, float]:
     g = 99.4708025861 * math.log(t) - 161.1195681661 if t <= 66 else 288.1221695283 * ((t - 60) ** -0.0755148492)
     b = 255 if t >= 66 else (0 if t <= 19 else 138.5177312231 * math.log(t - 10) - 305.0447927307)
     return tuple(max(0.0, min(1.0, c / 255.0)) for c in (r, g, b))  # type: ignore
-
-
-def hex_to_linear(h: str) -> tuple[float, float, float]:
-    h = h.lstrip("#")
-    out = []
-    for i in (0, 2, 4):
-        c = int(h[i:i + 2], 16) / 255.0
-        out.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
-    return tuple(out)  # type: ignore

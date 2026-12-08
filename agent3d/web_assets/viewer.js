@@ -119,17 +119,19 @@ function setView(az, el) {
   buildLights(az);
 }
 
+// Created once and shared by every mesh: switching modes must not allocate (and leak) GPU materials.
+const overrideMaterials = {
+  clay: new THREE.MeshStandardMaterial({ color: 0xc9c4bc, roughness: 0.7, metalness: 0 }),
+  normals: new THREE.MeshNormalMaterial(),
+  wireframe: new THREE.MeshBasicMaterial({ color: 0x23262b, wireframe: true }),
+};
+
 function applyMode(mode) {
   if (!subject) return;
-  const clay = new THREE.MeshStandardMaterial({ color: 0xc9c4bc, roughness: 0.7, metalness: 0 });
-  const normal = new THREE.MeshNormalMaterial();
   subject.traverse((o) => {
     if (!o.isMesh) return;
     if (!originalMaterials.has(o)) originalMaterials.set(o, o.material);
-    if (mode === 'clay') o.material = clay;
-    else if (mode === 'normals') o.material = normal;
-    else if (mode === 'wireframe') o.material = new THREE.MeshBasicMaterial({ color: 0x23262b, wireframe: true });
-    else o.material = originalMaterials.get(o);
+    o.material = overrideMaterials[mode] || originalMaterials.get(o);
   });
   cfg.mode = mode;
   document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));

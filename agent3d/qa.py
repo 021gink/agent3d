@@ -126,7 +126,7 @@ def qa_check(input, ground, ground_y, tol, split_components, max_parts, max_pene
     bmin = np.array([m.bounds[0] for _, m, _ in parts]) - eps
     bmax = np.array([m.bounds[1] for _, m, _ in parts]) + eps
     dsu = _DSU(n)
-    contacts, nested, pens = [], [], []
+    contacts, contact_idx, nested, pens = [], [], [], []
     for i in range(n):
         for j in range(i + 1, n):
             if np.any(bmin[i] > bmax[j]) or np.any(bmin[j] > bmax[i]):
@@ -135,30 +135,37 @@ def qa_check(input, ground, ground_y, tol, split_components, max_parts, max_pene
             if gap <= eps:
                 dsu.union(i, j)
                 contacts.append([parts[i][0], parts[j][0], round(gap, 6)])
+                contact_idx.append((i, j))
             elif _inside(parts[i][1], pts[j]) or _inside(parts[j][1], pts[i]):
                 dsu.union(i, j)
                 nested.append([parts[i][0], parts[j][0]])
     # penetration between watertight overlapping pairs
-    vol = {}
-    try:
-        import manifold3d  # noqa: F401
+    vol, manifolds = {}, {}
 
-        for a, b, _g in contacts:
-            ia = next(k for k, p in enumerate(parts) if p[0] == a)
-            ib = next(k for k, p in enumerate(parts) if p[0] == b)
+    def _manifold(k):  # a part touching many others is converted once, not once per contact
+        if k not in manifolds:
+            try:
+                manifolds[k] = meshio.to_manifold(parts[k][1])
+            except ToolError:
+                manifolds[k] = None
+        return manifolds[k]
+
+    try:
+        import manifold3d  # noqa: F401  (availability probe: penetration is skipped without it)
+
+        for ia, ib in contact_idx:
             ma, mb = parts[ia][1], parts[ib][1]
             if not (ma.is_watertight and mb.is_watertight):
                 continue
-            try:
-                inter = meshio.to_manifold(ma) ^ meshio.to_manifold(mb)
-                iv = float(inter.volume())
-            except ToolError:
+            fa, fb = _manifold(ia), _manifold(ib)
+            if fa is None or fb is None:
                 continue
+            iv = float((fa ^ fb).volume())
             for k, m in ((ia, ma), (ib, mb)):
                 vol.setdefault(k, abs(float(m.volume)))
             small = max(min(vol[ia], vol[ib]), 1e-18)
             if iv / small > max_penetration:
-                pens.append({"parts": [a, b], "overlap_ratio": round(iv / small, 4)})
+                pens.append({"parts": [parts[ia][0], parts[ib][0]], "overlap_ratio": round(iv / small, 4)})
     except ImportError:
         pass
 
@@ -170,10 +177,11 @@ def qa_check(input, ground, ground_y, tol, split_components, max_parts, max_pene
     if ground:
         from scipy.spatial import cKDTree
 
-        for root, idx in clusters.items():
+        for idx in clusters.values():
             if not any(grounded[i] for i in idx):
                 lift = min(float(parts[i][1].bounds[0][1]) for i in idx) - gy
-                others = [k for k in range(n) if k not in idx]
+                members = set(idx)
+                others = [k for k in range(n) if k not in members]
                 gap = None
                 if others:
                     d, _ = cKDTree(np.vstack([pts[k] for k in others])).query(np.vstack([pts[i] for i in idx]))

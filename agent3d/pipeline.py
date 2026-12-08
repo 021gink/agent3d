@@ -4,7 +4,8 @@ steps = [{"id": "geo", "tool": "gen.forma", "args": {...}}, {"tool": "look.apply
 
 String args may reference earlier results:
   ${<id>.outputs.<n>}   ${<id>.stats.<key>[.<key>...]}   ${prev.outputs.0}   ${workdir}
-Relative output paths are resolved inside `workdir`.
+Relative output paths are resolved inside `workdir`; a relative input path that does not exist in the cwd but does
+in `workdir` (an earlier step's output named directly) is resolved there too. Step ids must be unique.
 
 `preset="hero_asset"` expands to: look.apply -> qa.check -> render.studio -> render.web -> web.package for `input`.
 """
@@ -17,6 +18,7 @@ from .core import P, ToolError, get_tool, run, tool
 
 REF = re.compile(r"\$\{([^}]+)\}")
 PATH_TYPES = ("path_out", "dir_out")
+RESERVED_IDS = {"prev", "workdir"}
 
 
 def _lookup(expr, results, workdir):
@@ -28,7 +30,10 @@ def _lookup(expr, results, workdir):
     cur = results[head]
     for k in rest:
         if isinstance(cur, list):
-            cur = cur[int(k)]
+            try:
+                cur = cur[int(k)]
+            except (ValueError, IndexError):
+                raise ToolError("BAD_ARGS", f"reference ${{{expr}}}: index '{k}' out of range (list has {len(cur)} items)")
         elif isinstance(cur, dict) and k in cur:
             cur = cur[k]
         else:
@@ -81,22 +86,42 @@ def pipe_run(steps, preset, input, palette, rig, workdir, continue_on_error):
     wd = os.path.abspath(workdir or os.getcwd())
     results, log, outputs, warnings = {}, [], [], []
     prev = None
+    seen_ids = set()
     for i, st in enumerate(steps):
         if not isinstance(st, dict) or "tool" not in st:
             raise ToolError("BAD_ARGS", f"step {i} must be an object with 'tool'")
         name = st["tool"]
         if name == "pipe.run":
             raise ToolError("BAD_ARGS", "pipe.run cannot be nested")
+        t = get_tool(name)
         sid = st.get("id", f"step{i}")
+        # A duplicate id silently replaced the earlier result; 'prev'/'workdir' were shadowed by the reference syntax.
+        if not isinstance(sid, str) or sid in RESERVED_IDS or sid in seen_ids:
+            raise ToolError("BAD_ARGS", f"step {i}: id {sid!r} is a duplicate or reserved",
+                            hint=f"ids must be unique strings; reserved: {sorted(RESERVED_IDS)}")
+        seen_ids.add(sid)
+        raw_args = st.get("args", {})
+        if not isinstance(raw_args, dict):
+            raise ToolError("BAD_ARGS", f"step '{sid}': args must be an object")
         if prev is not None:
             results["prev"] = prev
-        args = _subst(st.get("args", {}), results, wd)
-        t = get_tool(name)
-        for p in t.params:
-            v = args.get(p.name)
-            if p.type in PATH_TYPES and isinstance(v, str) and v and not os.path.isabs(v):
-                args[p.name] = os.path.join(wd, v)
-        res = run(name, **args)
+        try:
+            args = _subst(raw_args, results, wd)
+        except ToolError as e:
+            # e.g. ${geo.outputs.0} after 'geo' failed: with continue_on_error, fail this step instead of the pipeline.
+            if not continue_on_error:
+                raise
+            res = {"ok": False, "tool": name, "error": e.to_dict()}
+        else:
+            for p in t.params:
+                v = args.get(p.name)
+                if not (isinstance(v, str) and v and not os.path.isabs(v)):
+                    continue
+                if p.type in PATH_TYPES:
+                    args[p.name] = os.path.join(wd, v)
+                elif p.type == "path_in" and not os.path.exists(v) and os.path.exists(os.path.join(wd, v)):
+                    args[p.name] = os.path.join(wd, v)  # a plain relative name of an earlier step's output
+            res = run(name, **args)
         results[sid] = res
         prev = res
         log.append({"id": sid, "tool": name, "ok": res["ok"], "elapsed_s": res.get("elapsed_s"),

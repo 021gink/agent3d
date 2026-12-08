@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .core import P, ToolError, available_ram_mb, cache_dir, tool
+from .core import SETUP_SH, P, ToolError, available_ram_mb, cache_dir, tool
 from . import meshio
 
 MIN_RAM_MB = 2600
@@ -36,7 +36,7 @@ def paths():
 def triposr(input, out, resolution, foreground_ratio, remove_bg, height, timeout):
     src, md = paths()
     if not (os.path.isfile(os.path.join(md, "model.ckpt")) and os.path.isdir(os.path.join(src, "tsr"))):
-        raise ToolError("DEPENDENCY_MISSING", "TripoSR source/weights not installed", hint="bash public/agent3d/setup.sh --with-triposr")
+        raise ToolError("DEPENDENCY_MISSING", "TripoSR source/weights not installed", hint=f"bash {SETUP_SH} --with-triposr")
     ram = available_ram_mb()
     if 0 < ram < MIN_RAM_MB:
         raise ToolError("RESOURCE_LIMIT", f"only {ram} MB RAM available, TripoSR needs >= {MIN_RAM_MB} MB")

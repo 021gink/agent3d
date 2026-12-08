@@ -84,7 +84,7 @@ Every tool takes the same envelope and returns the same envelope:
 {"ok": true, "tool": "gen.primitive", "outputs": ["part.glb"], "stats": {}, "warnings": [], "details": {}}
 ```
 
-Failures return `{"ok": false, "code": "...", "message": "...", "hint": "..."}` with a process exit code. Codes are stable: `BAD_ARGS`, `INPUT_NOT_FOUND`, `INPUT_INVALID`, `DEPENDENCY_MISSING`, `RESOURCE_LIMIT`, `EXTERNAL_UNAVAILABLE`, `INTERNAL`.
+Failures return `{"ok": false, "tool": "...", "error": {"code": "...", "message": "...", "hint": "...", "details": {}}}` with a process exit code derived from the code. Codes are stable (`agent3d/core.py` `EXIT_CODES`): `INTERNAL` (1), `BAD_ARGS` (2), `INPUT_NOT_FOUND` (3), `INPUT_INVALID` (4), `DEPENDENCY_MISSING` (5), `EXTERNAL_UNAVAILABLE` (6), `RESOURCE_LIMIT` (7), `PROCESSING_FAILED` (8), `TIMEOUT` (9).
 
 ## Tool groups
 

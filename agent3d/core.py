@@ -11,6 +11,7 @@ Contract (stable, relied on by agents):
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 VERSION = "0.3.0"
+SETUP_SH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "setup.sh")
 
 LEVELS = {
     "stable": "Deterministic, covered by selftest, safe in unattended pipelines.",
@@ -109,6 +111,8 @@ def coerce(p: P, value: Any) -> Any:
                 raise ValueError
         elif t == "float":
             v = float(value)
+            if not math.isfinite(v):
+                raise ValueError
         elif t == "bool":
             if isinstance(value, bool):
                 v = value
@@ -128,6 +132,11 @@ def coerce(p: P, value: Any) -> Any:
             else:
                 items = list(value)
             v = [conv(x) for x in items]
+            if t == "floats" and not all(math.isfinite(x) for x in v):
+                raise ValueError
+            # Same rule as scalar "int": reject bools and fractional values instead of silently truncating.
+            if t == "ints" and any(isinstance(x, bool) or (isinstance(x, float) and x != int(x)) for x in items):
+                raise ValueError
             if p.length is not None and len(v) != p.length:
                 raise _bad(p, f"expected {p.length} values, got {len(v)}")
         elif t == "json":
@@ -285,7 +294,7 @@ def run(name: str, **kwargs) -> dict:
     except ModuleNotFoundError as e:
         return {"ok": False, "tool": name, "elapsed_s": round(time.time() - t0, 3),
                 "error": ToolError("DEPENDENCY_MISSING", f"python module '{e.name}' unavailable: {e}",
-                                   hint="run public/agent3d/setup.sh (or `a3d sys.doctor` to see what is missing)").to_dict()}
+                                   hint=f"run bash {SETUP_SH} (or `a3d sys.doctor` to see what is missing)").to_dict()}
     except Exception as e:  # unexpected bug: surface it, do not hide it
         tb = traceback.format_exc(limit=6)
         log(tb)
@@ -303,7 +312,7 @@ def require(module: str, install_hint: str = ""):
         return importlib.import_module(module)
     except Exception as e:  # ImportError or a broken native lib (OSError)
         raise ToolError("DEPENDENCY_MISSING", f"python module '{module}' unavailable: {e}",
-                        hint=install_hint or "run public/agent3d/setup.sh")
+                        hint=install_hint or f"run bash {SETUP_SH}")
 
 
 def available_ram_mb() -> int:
@@ -320,14 +329,20 @@ def available_ram_mb() -> int:
 def parse_color(value: Any, default=(180, 180, 180, 255)) -> tuple[int, int, int, int]:
     if value is None or value == "":
         return default
-    if isinstance(value, str):
-        s = value.strip()
-        if s.startswith("#") and len(s) in (7, 9):
-            vals = [int(s[i:i + 2], 16) for i in range(1, len(s), 2)]
-            return tuple(vals + [255] * (4 - len(vals)))  # type: ignore
-        parts = [float(x) for x in s.split(",")]
-    else:
-        parts = [float(x) for x in value]
+    bad = ToolError("BAD_ARGS", f"cannot parse color {value!r}", hint="use '#rrggbb', '#rrggbbaa' or 'r,g,b' (0-1 or 0-255)")
+    try:
+        if isinstance(value, str):
+            s = value.strip()
+            if s.startswith("#"):
+                if len(s) not in (7, 9):
+                    raise bad
+                vals = [int(s[i:i + 2], 16) for i in range(1, len(s), 2)]
+                return tuple(vals + [255] * (4 - len(vals)))  # type: ignore
+            parts = [float(x) for x in s.split(",")]
+        else:
+            parts = [float(x) for x in value]
+    except (ValueError, TypeError):
+        raise bad
     if len(parts) not in (3, 4):
         raise ToolError("BAD_ARGS", f"color must have 3 or 4 components: {value!r}", hint="use '#rrggbb' or 'r,g,b' (0-1 or 0-255)")
     if max(parts) <= 1.0:

@@ -28,7 +28,7 @@ def _looks_like_value(tok: str) -> bool:
         float(tok)
         return True
     except ValueError:
-        return tok.startswith("-") and "," in tok and all(_is_num(x) for x in tok.split(","))
+        return "," in tok and all(_is_num(x) for x in tok.split(","))
 
 
 def _is_num(s: str) -> bool:
@@ -54,12 +54,19 @@ def parse_args(tool_name: str, argv: list[str]) -> dict:
             val = inline if inline else (argv[i + 1] if i + 1 < len(argv) else "")
             i += 1 if inline else 2
             if val.startswith("@"):
-                with open(val[1:], encoding="utf-8") as f:
-                    val = f.read()
+                try:
+                    with open(val[1:], encoding="utf-8") as f:
+                        val = f.read()
+                except OSError as e:
+                    raise ToolError("INPUT_NOT_FOUND", f"--args-json file cannot be read: {val[1:]} ({e.strerror or e})")
             try:
-                kwargs.update(json.loads(val))
+                obj = json.loads(val)
             except json.JSONDecodeError as e:
                 raise ToolError("BAD_ARGS", f"--args-json is not valid JSON: {e}")
+            if not isinstance(obj, dict):
+                raise ToolError("BAD_ARGS", f"--args-json must be a JSON object, got {type(obj).__name__}",
+                                hint='e.g. --args-json \'{"param": value}\'')
+            kwargs.update(obj)
             continue
         if inline:
             kwargs[key] = inline
@@ -76,8 +83,9 @@ def parse_args(tool_name: str, argv: list[str]) -> dict:
 
 
 def _emit(obj: dict, real_stdout_fd: int) -> None:
-    data = (json.dumps(obj, indent=2, ensure_ascii=False, default=str) + "\n").encode()
-    os.write(real_stdout_fd, data)
+    data = memoryview((json.dumps(obj, indent=2, ensure_ascii=False, default=str) + "\n").encode())
+    while data:  # os.write may be partial on pipes; a truncated document breaks the one-JSON contract
+        data = data[os.write(real_stdout_fd, data):]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -95,9 +103,20 @@ def main(argv: list[str] | None = None) -> int:
             _emit({"ok": True, "version": VERSION}, real_stdout)
             return 0
         if cmd == "list":
-            opts = {}
-            for i in range(0, len(rest) - 1, 2):
-                opts[rest[i].lstrip("-")] = rest[i + 1]
+            # Previously pairs were read blindly: `--level=stable` or a dangling `--level` was silently ignored.
+            opts, i = {}, 0
+            while i < len(rest):
+                k, _, inline = rest[i].lstrip("-").partition("=")
+                if k not in ("level", "category"):
+                    raise ToolError("BAD_ARGS", f"unknown list option {rest[i]!r}", hint="use --level and/or --category")
+                if inline:
+                    opts[k], i = inline, i + 1
+                elif i + 1 < len(rest):
+                    opts[k], i = rest[i + 1], i + 2
+                else:
+                    raise ToolError("BAD_ARGS", f"--{k} needs a value")
+            if "level" in opts and opts["level"] not in LEVELS:
+                raise ToolError("BAD_ARGS", f"unknown level {opts['level']!r}", hint=f"one of {list(LEVELS)}")
             tools = list_tools()
             if "level" in opts:
                 tools = [t for t in tools if t["level"] == opts["level"]]

@@ -64,14 +64,14 @@ def _build_scene(path, mode, smooth, bg):
             else:
                 mat = getattr(g.visual, "material", None)
                 mf = getattr(mat, "metallicFactor", None)
-                if mf is None or mf > MAX_PREVIEW_METALLIC:
+                # Only copy when there is a metallic factor to clamp: vertex-colored meshes were deep-copied for nothing.
+                if mat is not None and hasattr(mat, "metallicFactor") and (mf is None or mf > MAX_PREVIEW_METALLIC):
                     # No environment map in pyrender: metals (and glTF's default metallic=1) render flat dark.
                     import copy
 
                     g = g.copy()
-                    if mat is not None and hasattr(mat, "metallicFactor"):
-                        g.visual.material = copy.copy(mat)
-                        g.visual.material.metallicFactor = MAX_PREVIEW_METALLIC
+                    g.visual.material = copy.copy(mat)
+                    g.visual.material.metallicFactor = MAX_PREVIEW_METALLIC
             pm = pyrender.Mesh.from_trimesh(g, smooth=bool(smooth) and mode != "normals")
         scene.add(pm, pose=T)
     return scene, tscene.bounds, tris
@@ -180,19 +180,21 @@ def turntable(input, out, frames, size, elevation, fps, mode):
     ext = os.path.splitext(out)[1].lower()
     if ext not in (".mp4", ".gif"):
         raise ToolError("BAD_ARGS", "out must be .mp4 or .gif")
+    if ext == ".mp4" and not shutil.which("ffmpeg"):  # check before spending time rendering every frame
+        raise ToolError("DEPENDENCY_MISSING", "ffmpeg not found", hint="use .gif output")
     views = [(360.0 * i / frames, elevation) for i in range(frames)]
     images, _, _ = _render_views(input, views, size, mode, False, (0.93, 0.93, 0.95))
     if ext == ".gif":
         ims = [Image.fromarray(c) for _, c, _, _ in images]
         ims[0].save(out, save_all=True, append_images=ims[1:], duration=int(1000 / fps), loop=0)
     else:
-        if not shutil.which("ffmpeg"):
-            raise ToolError("DEPENDENCY_MISSING", "ffmpeg not found", hint="use .gif output")
         with tempfile.TemporaryDirectory() as td:
             for i, (_, c, _, _) in enumerate(images):
                 Image.fromarray(c).save(os.path.join(td, f"f{i:04d}.png"))
+            # yuv420p needs even dimensions; an odd --size (e.g. 385) made libx264 fail.
             p = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(td, "f%04d.png"),
-                                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", out], capture_output=True, text=True)
+                                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", out],
+                               capture_output=True, text=True)
             if p.returncode != 0:
                 raise ToolError("PROCESSING_FAILED", "ffmpeg encode failed", details={"stderr": p.stderr[-1500:]})
     return {"outputs": [out], "stats": {"frames": frames, "size": size}}

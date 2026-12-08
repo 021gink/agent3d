@@ -479,7 +479,7 @@ class _Builder:
         return v.shell_(skin).bool_add_(lattice)
 
 
-def _finish(t_zup_mm, out, out_units, color, metallic, roughness, target_faces, voxel_mm, warnings, extra=None):
+def _finish(t_zup_mm, out, out_units, color, metallic, roughness, voxel_mm, warnings, extra=None):
     from . import shapes
 
     t = t_zup_mm
@@ -534,7 +534,7 @@ def gen_voxel(tree, out, voxel_mm, target_faces, out_units, color, metallic, rou
     t, raw = _mesh_out(vox, target_faces, w)
     extra = {"nodes": b.count, "raw_faces": int(raw), "volume_mm3": round(float(t.volume), 3),
              "bbox_mm": [list(map(float, bbox.min)), list(map(float, bbox.max))]}
-    return _finish(t, out, out_units, color, metallic, roughness, target_faces, voxel_mm, w, extra)
+    return _finish(t, out, out_units, color, metallic, roughness, voxel_mm, w, extra)
 
 
 def _canon(mesh, resolution: int):

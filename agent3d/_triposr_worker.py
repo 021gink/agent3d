@@ -16,7 +16,7 @@ def main():
     from skimage import measure
 
     torch.manual_seed(0)
-    torch.set_num_threads(max(1, os.cpu_count() or 1))
+    torch.set_num_threads(os.cpu_count() or 1)
 
     def _mc(vol, thr):  # drop-in for torchmcubes (needs a CUDA/C++ build we avoid)
         v, f, _, _ = measure.marching_cubes(vol.detach().cpu().numpy(), float(thr))
@@ -66,9 +66,10 @@ def main():
         mesh = model.extract_mesh(codes, True, resolution=int(a["resolution"]))[0]
     t_mesh = time.time() - t2
     mesh.export(a["out"])
-    json.dump({"t_load_s": round(t_load, 1), "t_encode_s": round(t_enc, 1), "t_mesh_s": round(t_mesh, 1),
-               "peak_rss_mb": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
-               "resolution": int(a["resolution"]), "model": "stabilityai/TripoSR"}, open(a["res"], "w"))
+    with open(a["res"], "w") as f:
+        json.dump({"t_load_s": round(t_load, 1), "t_encode_s": round(t_enc, 1), "t_mesh_s": round(t_mesh, 1),
+                   "peak_rss_mb": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
+                   "resolution": int(a["resolution"]), "model": "stabilityai/TripoSR"}, f)
 
 
 if __name__ == "__main__":

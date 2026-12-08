@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .core import ToolError, cache_dir
+from .core import SETUP_SH, ToolError, cache_dir
 
 SCRIPT = r'''
 import bpy, json, os, sys, math
@@ -58,7 +58,8 @@ if args["op"] == "bevel":
         bpy.ops.object.modifier_apply(modifier=m.name)
 exp(args["out"])
 tris = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in meshes)
-json.dump({"blender_version": bpy.app.version_string, "mesh_objects": len(meshes), "triangles_in_blender": tris}, open(res_path, "w"))
+with open(res_path, "w") as f:
+    json.dump({"blender_version": bpy.app.version_string, "mesh_objects": len(meshes), "triangles_in_blender": tris}, f)
 '''
 
 
@@ -73,24 +74,17 @@ def find_blender() -> str | None:
 PIPELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bpy_scripts", "a3d_bpy.py")
 
 
-def blender_version() -> str | None:
+def _require_blender() -> str:
     exe = find_blender()
     if not exe:
-        return None
-    try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60).stdout
-        first = out.strip().splitlines()[0] if out.strip() else ""
-        return first.replace("Blender", "").strip() or None
-    except Exception:
-        return None
+        raise ToolError("DEPENDENCY_MISSING", "Blender binary not found",
+                        hint=f"bash {SETUP_SH} --with-blender (Blender 4.2 LTS) or set A3D_BLENDER=/path/to/blender")
+    return exe
 
 
 def run_pipeline(args: dict, timeout: int = 900) -> dict:
     """Run bpy_scripts/a3d_bpy.py with a JSON args file. Returns the script's result dict."""
-    exe = find_blender()
-    if not exe:
-        raise ToolError("DEPENDENCY_MISSING", "Blender binary not found",
-                        hint="bash setup.sh --with-blender (Blender 4.2 LTS) or set A3D_BLENDER=/path/to/blender")
+    exe = _require_blender()
     with tempfile.TemporaryDirectory(prefix="a3d_bpy_") as td:
         ap = os.path.join(td, "args.json")
         rp = os.path.join(td, "result.json")
@@ -113,10 +107,7 @@ def run_pipeline(args: dict, timeout: int = 900) -> dict:
 
 
 def run_script(op: str, args: dict, timeout: int = 600) -> dict:
-    exe = find_blender()
-    if not exe:
-        raise ToolError("DEPENDENCY_MISSING", "Blender binary not found",
-                        hint="bash public/agent3d/setup.sh --with-blender (or set A3D_BLENDER)")
+    exe = _require_blender()
     with tempfile.TemporaryDirectory() as td:
         sp = os.path.join(td, "s.py")
         rp = os.path.join(td, "r.json")

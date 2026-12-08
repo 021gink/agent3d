@@ -88,7 +88,10 @@ class Server:
         self.images = os.environ.get("A3D_MCP_IMAGES", "1") != "0"
 
     def send(self, msg: dict) -> None:
-        os.write(self.out_fd, (json.dumps(msg, ensure_ascii=False, default=str) + "\n").encode())
+        # os.write may write fewer bytes than asked (large base64 image payloads on a pipe); loop until done.
+        buf = memoryview((json.dumps(msg, ensure_ascii=False, default=str) + "\n").encode())
+        while buf:
+            buf = buf[os.write(self.out_fd, buf):]
 
     def result(self, rid, res):
         self.send({"jsonrpc": "2.0", "id": rid, "result": res})
@@ -101,7 +104,10 @@ class Server:
         tool = self.names.get(name) or (name if name in self.names.values() else None)
         if tool is None:
             return {"isError": True, "content": [{"type": "text", "text": f"unknown tool {name!r}"}]}
-        res = run(tool, **(params.get("arguments") or {}))
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return {"isError": True, "content": [{"type": "text", "text": "arguments must be an object"}]}
+        res = run(tool, **arguments)
         content = [{"type": "text", "text": json.dumps(res, ensure_ascii=False, default=str)}]
         if self.images and res.get("ok"):
             for p in res.get("outputs", []):
@@ -111,8 +117,14 @@ class Server:
         return {"content": content, "structuredContent": res, "isError": not res.get("ok", False)}
 
     def handle(self, msg: dict) -> None:
+        if not isinstance(msg, dict):
+            self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected an object"}})
+            return
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
         if rid is None:  # notification
+            return
+        if not isinstance(params, dict):
+            self.error(rid, -32602, "invalid params: expected an object")
             return
         if method == "initialize":
             want = params.get("protocolVersion")
@@ -150,6 +162,9 @@ def main() -> int:
             msg = json.loads(line)
         except json.JSONDecodeError:
             srv.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            continue
+        if msg == []:
+            srv.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: empty batch"}})
             continue
         for m in (msg if isinstance(msg, list) else [msg]):
             srv.handle(m)

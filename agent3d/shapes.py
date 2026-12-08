@@ -261,6 +261,8 @@ def build_node(node, depth=0, counter=None, base_dir="."):
         man = primitive(node["prim"], **params)
     elif "extrude" in node:
         e = node["extrude"]
+        if not isinstance(e, dict):
+            raise ToolError("BAD_ARGS", "CSG 'extrude' must be an object with polygon/height/...")
         cs = polygon_cs(e.get("polygon"), e.get("holes"))
         man = extrude_cs(cs, e.get("height", 1.0), e.get("edge", "none"), float(e.get("edge_size", 0.0)),
                          float(e.get("twist", 0.0)), float(e.get("scale_top", 1.0)))

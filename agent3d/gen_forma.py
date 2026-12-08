@@ -117,7 +117,11 @@ def gen_forma(script, script_file, out, render, view, size, draw, unit, scene, s
         raise ToolError("BAD_ARGS", "give exactly one of script / script_file")
     if not (out or render or draw):
         raise ToolError("BAD_ARGS", "nothing to produce: set at least one of out / render / draw")
-    src = script if script else open(script_file, encoding="utf-8").read()
+    if script:
+        src = script
+    else:
+        with open(script_file, encoding="utf-8") as f:
+            src = f.read()
     warnings: list[str] = []
 
     tmpdir = tempfile.mkdtemp(prefix="a3d_forma_")

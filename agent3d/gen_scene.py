@@ -57,6 +57,14 @@ def _source_parts(src: dict, seed: int, base_dir: str):
     raise ToolError("BAD_ARGS", f"unknown source kind {kind!r}")
 
 
+def _unique(base: str, taken: set) -> str:
+    name, i = base, 1
+    while name in taken:
+        name, i = f"{base}_{i}", i + 1
+    taken.add(name)
+    return name
+
+
 def _poisson_xz(rng, n, lo, hi, min_d, max_tries=30):
     pts = np.empty((0, 2))
     tries = 0
@@ -91,6 +99,7 @@ def gen_scene(spec, seed, out):
     nodes = []
     warnings = []
     n_inst = 0
+    taken, taken_geoms = set(), set()  # node / geometry names: duplicates used to overwrite earlier nodes
 
     g = spec.get("ground")
     if g:
@@ -99,6 +108,8 @@ def gen_scene(spec, seed, out):
                                 faces=[[0, 2, 1], [0, 3, 2]], process=False)
         shapes.material(plane, g.get("color", "#808080"), 0.0, 0.9, name="ground")
         scene.add_geometry(plane, node_name="ground", geom_name="ground")
+        taken.add("ground")
+        taken_geoms.add("ground")
 
     for oi, obj in enumerate(spec.get("objects", [])):
         if not isinstance(obj, dict):
@@ -119,8 +130,16 @@ def gen_scene(spec, seed, out):
             if len(pts) < count:
                 warnings.append(f"{name}: scatter placed {len(pts)}/{count} (min_distance too large for area)")
             variants = int(sc.get("variants", min(4, max(1, count))))
+            if not 1 <= variants <= 64:
+                raise ToolError("BAD_ARGS", f"{name}: scatter variants must be in [1, 64], got {variants}")
             protos = [_source_parts(sc.get("source"), obj_seed + v, base_dir) for v in range(variants)]
-            smin, smax = sc.get("scale", [1.0, 1.0])
+            sscale = sc.get("scale", [1.0, 1.0])
+            if isinstance(sscale, (int, float)):
+                sscale = [sscale, sscale]
+            try:
+                smin, smax = (float(x) for x in sscale)
+            except (TypeError, ValueError):
+                raise ToolError("BAD_ARGS", f"{name}: scatter scale must be a number or [min, max], got {sscale!r}")
             placements = []
             for k, (x, z) in enumerate(pts):
                 s = float(rng.uniform(smin, smax))
@@ -155,7 +174,7 @@ def gen_scene(spec, seed, out):
                 m = mesh.copy()
                 if pcolor != "__keep__":
                     shapes.material(m, pcolor if (pcolor and color is None) else (color or pcolor), metallic, rough, name=f"{name}_mat{pi}")
-                gname = f"{name}_v{vi}_p{pi}"
+                gname = _unique(f"{name}_v{vi}_p{pi}", taken_geoms)
                 names.append((gname, m))
             geom_names.append(names)
 
@@ -168,11 +187,15 @@ def gen_scene(spec, seed, out):
             if place_on_ground:
                 allv = np.vstack([trimesh.transform_points(m.vertices, M) for _, m in geom_names[vi]])
                 M[1, 3] -= allv[:, 1].min()
-            node = f"{name}_{k}" if len(placements) > 1 else name
+            node = _unique(f"{name}_{k}" if len(placements) > 1 else name, taken)
             bmin, bmax = np.full(3, np.inf), np.full(3, -np.inf)
             for gname, m in geom_names[vi]:
-                scene.add_geometry(m, node_name=f"{node}/{gname}" if len(geom_names[vi]) > 1 else node,
-                                   geom_name=gname, transform=M)
+                nn = _unique(f"{node}/{gname}", taken) if len(geom_names[vi]) > 1 else node
+                if gname in scene.geometry:
+                    # Instancing: later placements reference the existing geometry instead of storing a copy.
+                    scene.graph.update(frame_to=nn, frame_from=scene.graph.base_frame, matrix=M, geometry=gname)
+                else:
+                    scene.add_geometry(m, node_name=nn, geom_name=gname, transform=M)
                 tv = trimesh.transform_points(trimesh.bounds.corners(m.bounds), M)
                 bmin, bmax = np.minimum(bmin, tv.min(0)), np.maximum(bmax, tv.max(0))
             nodes.append({"node": node, "bbox_min": [round(float(x), 4) for x in bmin], "bbox_max": [round(float(x), 4) for x in bmax]})

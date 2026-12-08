@@ -287,7 +287,7 @@ UP_TO_Y = {  # rotation matrices mapping the given up-axis to +Y (right-handed)
     "y": np.eye(3),
     "z": np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float),
     "-z": np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=float),
-    "x": np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]], dtype=float),
+    "x": np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]], dtype=float),
     "-y": np.diag([1.0, -1.0, -1.0]),
 }
 
