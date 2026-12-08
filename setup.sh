@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Idempotent environment bootstrap. Installs live OUTSIDE the repo ($A3D_CACHE, default ~/.cache/agent3d)
+# and do NOT survive a fresh sandbox: rerun this script at the start of every new session.
+#
+#   bash setup.sh                 core stack (~1.2 GB venv + picopie/PicoGK 6 MB + forma 3 MB, ~1-2 min)
+#   bash setup.sh --with-ml       + torch CPU / transformers (needed by img.relief, img.triposr)  (~1.5 GB)
+#   bash setup.sh --with-triposr  + TripoSR source (pinned commit) and 1.6 GB weights (implies --with-ml)
+#   bash setup.sh --with-blender  + Blender 4.2 LTS binary (FBX/USD export, Cycles render)        (~1 GB)
+#   bash setup.sh --all
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+A3D_HOME="${A3D_CACHE:-$HOME/.cache/agent3d}"
+VENV="$A3D_HOME/venv"
+TRIPOSR_COMMIT="107cefdc244c39106fa830359024f6a2f1c78871"
+TRIPOSR_SHA256="429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee"
+BLENDER_SERIES="4.2"
+FORMA_VERSION="0.4.6"
+FORMA_SHA256_X86_64="28716daf052b2cbb61773b75af420fb7f5ccf04e3617fb230baa583d2966fcd4"
+WITH_ML=0; WITH_TRIPOSR=0; WITH_BLENDER=0
+for a in "$@"; do
+  case "$a" in
+    --with-ml) WITH_ML=1 ;;
+    --with-triposr) WITH_ML=1; WITH_TRIPOSR=1 ;;
+    --with-blender) WITH_BLENDER=1 ;;
+    --all) WITH_ML=1; WITH_TRIPOSR=1; WITH_BLENDER=1 ;;
+    *) echo "unknown option $a" >&2; exit 2 ;;
+  esac
+done
+mkdir -p "$A3D_HOME"
+say() { echo "[setup] $*" >&2; }
+
+# 1. System libraries for OSMesa rendering, Open3D, pymeshlab, Blender.
+SYS_PKGS_RPM="mesa-libGL mesa-libEGL mesa-libOSMesa mesa-libGLU libX11 libXi libXrender libXxf86vm libXfixes libXext libxkbcommon libSM libICE libgomp"
+SYS_PKGS_DEB="libgl1 libegl1 libosmesa6 libglu1-mesa libx11-6 libxi6 libxrender1 libxxf86vm1 libxfixes3 libxext6 libxkbcommon0 libsm6 libice6 libgomp1"
+# PyOpenGL dlopens all three; a missing libGLU surfaces later as an opaque ImportError, so probe them all up front.
+NEED_LIBS=()
+if command -v ldconfig >/dev/null; then
+  for lib in libGL libGLU libOSMesa; do
+    ldconfig -p 2>/dev/null | grep -qE "(^|[[:space:]])${lib}\.so" || NEED_LIBS+=("$lib")
+  done
+fi
+if [[ ${#NEED_LIBS[@]} -gt 0 ]]; then
+  PKG_MGR=""
+  command -v dnf >/dev/null && PKG_MGR=dnf
+  [[ -z "$PKG_MGR" ]] && command -v apt-get >/dev/null && PKG_MGR=apt-get
+  if [[ -z "$PKG_MGR" ]]; then
+    say "WARN: no dnf/apt-get on PATH; missing ${NEED_LIBS[*]} -> render.* unavailable"
+  elif sudo -n true 2>/dev/null; then
+    say "installing system libs via $PKG_MGR (missing: ${NEED_LIBS[*]})"
+    if [[ $PKG_MGR == dnf ]]; then
+      for p in $SYS_PKGS_RPM; do sudo dnf install -y -q "$p" >/dev/null 2>&1 || say "WARN: dnf could not install $p"; done
+    else
+      sudo apt-get update -qq && sudo apt-get install -y -qq $SYS_PKGS_DEB >/dev/null || say "WARN: apt install failed"
+    fi
+  else
+    say "WARN: $PKG_MGR found but sudo needs a password (or is not permitted); cannot install ${NEED_LIBS[*]} automatically."
+    if [[ $PKG_MGR == dnf ]]; then
+      say "      run this yourself:  sudo dnf install -y $SYS_PKGS_RPM"
+    else
+      say "      run this yourself:  sudo apt-get update && sudo apt-get install -y $SYS_PKGS_DEB"
+    fi
+    say "      until then render.preview / render.turntable return DEPENDENCY_MISSING."
+    # Userland fallback, no root required: unpack the .deb payloads into $A3D_HOME/sysroot and point the
+    # dynamic loader at them via $A3D_HOME/env.sh, which bin/a3d sources. Only the Mesa GL stack is
+    # unpacked, so this stays small; everything else still needs a real install.
+    if [[ $PKG_MGR == apt-get ]] && command -v dpkg-deb >/dev/null; then
+      DEBS=()
+      for lib in "${NEED_LIBS[@]}"; do
+        case "$lib" in
+          libGL) DEBS+=("libgl1") ;;
+          libGLU) DEBS+=("libglu1-mesa") ;;
+          libOSMesa) DEBS+=("libosmesa6") ;;
+        esac
+      done
+      SYSROOT="$A3D_HOME/sysroot"; DEBDIR="$A3D_HOME/debs"
+      mkdir -p "$SYSROOT" "$DEBDIR"
+      if ( cd "$DEBDIR" && apt-get download "${DEBS[@]}" >/dev/null 2>&1 ); then
+        for d in "$DEBDIR"/*.deb; do dpkg-deb -x "$d" "$SYSROOT" 2>/dev/null; done
+        LIBDIR="$SYSROOT/usr/lib/x86_64-linux-gnu"
+        if [[ -d "$LIBDIR" ]]; then
+          printf 'export LD_LIBRARY_PATH="%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n' "$LIBDIR" > "$A3D_HOME/env.sh"
+          say "unpacked ${DEBS[*]} into $SYSROOT (userland, no root); render.* should now work"
+        else
+          say "WARN: userland unpack produced no $LIBDIR; render.* still unavailable"
+        fi
+      else
+        say "WARN: apt-get download ${DEBS[*]} failed (stale apt lists need 'sudo apt-get update'); render.* unavailable"
+      fi
+    fi
+  fi
+fi
+command -v ffmpeg >/dev/null || say "WARN: ffmpeg not on PATH; video.frames will be unavailable"
+
+# 2. Python 3.11 venv via uv (uv downloads the interpreter if needed).
+if ! command -v uv >/dev/null; then
+  say "installing uv"; curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null; export PATH="$HOME/.local/bin:$PATH"
+fi
+[[ -x "$VENV/bin/python" ]] || { say "creating venv $VENV"; uv venv -q --python 3.11 "$VENV"; }
+say "installing core requirements"
+# requirements.txt pins pyglet==1.4.0b1 explicitly, so this flag is normally redundant; it is kept so a
+# transitive re-resolution of pyrender's dependency cannot fail on the pre-release again.
+uv pip install -q --python "$VENV/bin/python" --prerelease=allow -r "$HERE/requirements.txt" --override "$HERE/overrides.txt"
+
+# 3. Forma (pure-Rust CAD kernel, GPL-3.0) as a standalone static binary: called via subprocess, never linked.
+#    The upstream repo was renamed wrong-nebula/forma -> wrong-nebula/sculta; the old path still redirects,
+#    so both are tried. Override with A3D_FORMA_URL to use a mirror, or skip the download entirely by
+#    pointing A3D_FORMA at a binary you already have.
+FORMA_BIN="$A3D_HOME/bin/forma"
+FORMA_OK=0
+for c in "${A3D_FORMA:-}" "$FORMA_BIN"; do
+  [[ -n "$c" && -x "$c" && "$("$c" --version 2>/dev/null)" == "forma $FORMA_VERSION" ]] && { FORMA_OK=1; FORMA_BIN="$c"; break; }
+done
+if [[ $FORMA_OK == 0 ]]; then
+  case "$(uname -m)" in
+    x86_64) FORMA_ARCH=x86_64; FORMA_SHA="$FORMA_SHA256_X86_64" ;;
+    aarch64|arm64) FORMA_ARCH=aarch64; FORMA_SHA="" ;;
+    *) FORMA_ARCH="" ;;
+  esac
+  if [[ -n "$FORMA_ARCH" ]]; then
+    ASSET="forma-linux-$FORMA_ARCH-musl.tar.gz"
+    URLS=()
+    [[ -n "${A3D_FORMA_URL:-}" ]] && URLS+=("$A3D_FORMA_URL")
+    URLS+=("https://github.com/wrong-nebula/sculta/releases/download/v$FORMA_VERSION/$ASSET")
+    URLS+=("https://github.com/wrong-nebula/forma/releases/download/v$FORMA_VERSION/$ASSET")
+    say "downloading forma v$FORMA_VERSION ($FORMA_ARCH)"
+    mkdir -p "$A3D_HOME/bin"; TMPF="$(mktemp -d)"
+    GOT=""
+    for url in "${URLS[@]}"; do
+      for attempt in 1 2; do
+        say "  try $attempt: $url"
+        if curl -sSfL --connect-timeout 20 --max-time 300 -o "$TMPF/forma.tgz" "$url"; then GOT="$url"; break; fi
+        sleep 3
+      done
+      [[ -n "$GOT" ]] && break
+    done
+    if [[ -z "$GOT" ]]; then
+      say "ERROR: could not download forma from any of ${#URLS[@]} URL(s); gen.forma / gen.forma_spec / post.features will be unavailable."
+      say "       Workarounds: set A3D_FORMA_URL=<mirror url for $ASSET>, or fetch it by hand and export A3D_FORMA=/path/to/forma"
+    elif [[ -n "$FORMA_SHA" ]] && ! echo "$FORMA_SHA  $TMPF/forma.tgz" | sha256sum -c --status; then
+      say "ERROR: forma checksum mismatch (from $GOT); gen.forma / gen.forma_spec / post.features will be unavailable"
+    elif ! tar -xzf "$TMPF/forma.tgz" -C "$TMPF"; then
+      say "ERROR: could not unpack forma archive"
+    else
+      BIN="$(find "$TMPF" -type f -name forma -perm -u+x 2>/dev/null | head -1)"
+      [[ -z "$BIN" ]] && BIN="$(find "$TMPF" -type f -perm -u+x 2>/dev/null | head -1)"
+      if [[ -z "$BIN" ]]; then
+        say "ERROR: no executable inside the forma archive"
+      else
+        install -m 755 "$BIN" "$FORMA_BIN"
+        [[ -z "$FORMA_SHA" ]] && say "WARN: no pinned checksum for $FORMA_ARCH; verify the binary yourself"
+      fi
+    fi
+    rm -rf "$TMPF"
+  else
+    say "WARN: no forma build for $(uname -m)"
+  fi
+fi
+
+if [[ $WITH_ML == 1 ]]; then
+  say "installing ML requirements (CPU torch)"
+  uv pip install -q --python "$VENV/bin/python" --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 torchvision==0.29.2
+  uv pip install -q --python "$VENV/bin/python" -r "$HERE/requirements-ml.txt" --override "$HERE/overrides.txt"
+fi
+
+if [[ $WITH_TRIPOSR == 1 ]]; then
+  SRC="$A3D_HOME/triposr_src"; MD="$A3D_HOME/models/triposr"
+  if [[ ! -d "$SRC/.git" ]]; then say "cloning TripoSR"; git clone -q https://github.com/VAST-AI-Research/TripoSR.git "$SRC"; fi
+  git -C "$SRC" fetch -q --depth 1 origin "$TRIPOSR_COMMIT" 2>/dev/null || true
+  git -C "$SRC" checkout -q "$TRIPOSR_COMMIT"
+  mkdir -p "$MD"
+  [[ -f "$MD/config.yaml" ]] || curl -sSfL -o "$MD/config.yaml" https://huggingface.co/stabilityai/TripoSR/resolve/main/config.yaml
+  if [[ ! -f "$MD/model.ckpt" ]] || ! echo "$TRIPOSR_SHA256  $MD/model.ckpt" | sha256sum -c --status; then
+    say "downloading TripoSR weights (1.6 GB)"; curl -sSfL -o "$MD/model.ckpt.part" https://huggingface.co/stabilityai/TripoSR/resolve/main/model.ckpt
+    echo "$TRIPOSR_SHA256  $MD/model.ckpt.part" | sha256sum -c --status || { say "ERROR: TripoSR checksum mismatch"; exit 8; }
+    mv "$MD/model.ckpt.part" "$MD/model.ckpt"
+  fi
+fi
+
+if [[ $WITH_BLENDER == 1 && ! -x "$A3D_HOME/blender/blender" ]]; then
+  F=$(curl -s "https://download.blender.org/release/Blender$BLENDER_SERIES/" | grep -oE "blender-$BLENDER_SERIES\.[0-9]+-linux-x64\.tar\.xz" | sort -uV | tail -1)
+  say "downloading $F"
+  curl -sSfL -o "$A3D_HOME/blender.tar.xz" "https://download.blender.org/release/Blender$BLENDER_SERIES/$F"
+  tar -xf "$A3D_HOME/blender.tar.xz" -C "$A3D_HOME" && rm "$A3D_HOME/blender.tar.xz"
+  mv "$A3D_HOME"/blender-"$BLENDER_SERIES".*-linux-x64 "$A3D_HOME/blender"
+fi
+
+say "done. verify with: $HERE/bin/a3d sys.doctor"

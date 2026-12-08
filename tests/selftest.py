@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""End-to-end selftest: every registered tool is invoked through the real CLI (bin/a3d), exactly as an agent would.
+
+  bin/a3d is not used for this script itself; run with the toolkit venv:
+    ~/.cache/agent3d/venv/bin/python tests/selftest.py [--quick] [--core-only] [--only substr] [--out DIR]
+
+Checks per case: exit code matches the error code contract, stdout is one JSON document, every reported output
+exists and is non-empty, plus case-specific assertions (watertight, volume, determinism, ...).
+--quick skips the slow ML/SfM cases (img.triposr, video.sfm).
+--core-only additionally skips every case that needs an optional dependency (forma, Blender, torch, OSMesa,
+ffmpeg, pycolmap), so the suite is runnable on a bare core install.
+Cases whose dependencies are missing are reported SKIP, not FAIL. A case that consumes an artifact produced by
+another case re-runs that producer on demand, so --only works on an empty output directory.
+The suite FAILS if any registered tool has no case. Writes <out>/selftest_report.json.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+A3D = os.path.join(ROOT, "bin", "a3d")
+sys.path.insert(0, ROOT)
+
+EXIT = {"BAD_ARGS": 2, "INPUT_NOT_FOUND": 3, "INPUT_INVALID": 4, "DEPENDENCY_MISSING": 5,
+        "EXTERNAL_UNAVAILABLE": 6, "RESOURCE_LIMIT": 7, "PROCESSING_FAILED": 8, "TIMEOUT": 9}
+
+# Dependencies probed through sys.doctor (stats.modules / stats.capabilities). Everything not listed in OPTIONAL
+# ships with the core requirements.txt.
+OPTIONAL = {"forma", "blender", "torch", "transformers", "triposr_weights", "osmesa", "ffmpeg", "pycolmap"}
+NEEDS = {
+    "forma_flange": ("forma",), "forma_flange_repeat": ("forma",), "forma_step": ("forma",),
+    "forma_ply_via_glb": ("forma",), "forma_strict_fail": ("forma",), "forma_syntax_err": ("forma",),
+    "forma_nothing": ("forma",), "forma_spec": ("forma",), "features": ("forma",),
+    "bevel": ("blender",),
+    "preview": ("osmesa",), "turntable_mp4": ("osmesa",),
+    "relief": ("torch", "transformers"),
+    "triposr": ("torch", "transformers", "triposr_weights"),
+    "frames": ("ffmpeg",), "sfm": ("pycolmap", "ffmpeg"),
+}
+# Which arg names name an output vs an input file; used to rebuild missing prerequisites for --only.
+OUT_KEYS = ("out", "render", "draw", "out_dir")
+IN_KEYS = ("input", "script_file", "allow_import_dir")
+
+
+def a3d(tool, args: dict, timeout=900):
+    argv = [A3D, tool]
+    for k, v in args.items():
+        argv += [f"--{k}", v if isinstance(v, str) else json.dumps(v)]
+    env = dict(os.environ)
+    env.pop("FAL_KEY", None) if tool == "ext.image_to_3d" else None
+    t0 = time.monotonic()
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+    try:
+        res = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        res = {"ok": False, "_stdout_not_json": p.stdout[-500:], "_stderr": p.stderr[-1500:]}
+    return p.returncode, res, time.monotonic() - t0
+
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def mesh_stats(res):
+    st = res.get("stats", {})
+    return st.get("mesh", st)
+
+
+def wt(res):
+    assert mesh_stats(res).get("watertight") is True, f"not watertight: {mesh_stats(res).get('boundary_edges')} boundary edges"
+
+
+def close(a, b, rel, what):
+    assert abs(a - b) <= rel * abs(b), f"{what}: {a} vs expected {b} (+-{rel:.0%})"
+
+
+def make_assets(d):
+    """Synthetic inputs: logo PNG, textured image, open mesh."""
+    import numpy as np
+    import trimesh
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (512, 512), "white")
+    dr = ImageDraw.Draw(img)
+    import math
+
+    pts = [(256 + (200 if i % 2 == 0 else 85) * math.cos(math.pi / 5 * i - math.pi / 2),
+            256 + (200 if i % 2 == 0 else 85) * math.sin(math.pi / 5 * i - math.pi / 2)) for i in range(10)]
+    dr.polygon(pts, fill=(200, 40, 40))
+    dr.ellipse((226, 226, 286, 286), fill="white")  # hole
+    img.save(os.path.join(d, "star.png"))
+
+    # Otsu's threshold equals the foreground level on a pure two-tone image; regression guard for gray <= t.
+    flat = Image.new("RGB", (400, 300), "white")
+    ImageDraw.Draw(flat).rectangle((120, 80, 280, 220), fill=(88, 88, 88))
+    flat.save(os.path.join(d, "two_tone.png"))
+
+    rng = np.random.default_rng(0)
+    tex = Image.new("RGB", (512, 512), (120, 110, 100))
+    dt = ImageDraw.Draw(tex)
+    for _ in range(400):
+        x, y, r = rng.integers(0, 512), rng.integers(0, 512), rng.integers(4, 28)
+        dt.ellipse((x - r, y - r, x + r, y + r), fill=tuple(int(c) for c in rng.integers(0, 255, 3)))
+    tex.save(os.path.join(d, "texture.png"))
+
+    s = trimesh.creation.icosphere(3, radius=0.5)
+    keep = s.vertices[s.faces].mean(axis=1)[:, 1] < 0.25
+    trimesh.Trimesh(s.vertices, s.faces[keep]).export(os.path.join(d, "open_cap.stl"))
+
+    tmp = trimesh.creation.box((1, 1, 1))
+    pc = trimesh.PointCloud(tmp.sample(4000, return_index=False) if hasattr(tmp, "sample") else tmp.vertices)
+    pc.export(os.path.join(d, "points.ply"))
+
+
+def cases(o, quick):
+    """(id, tool, args, expect_error_code|None, check(res)|None, slow)"""
+    j = lambda *p: os.path.join(o, *p)  # noqa: E731
+    C = []
+    add = lambda *a, slow=False: C.append((*a, slow))  # noqa: E731
+
+    # ---------------- sys
+    add("doctor", "sys.doctor", {}, None, lambda r: r["stats"]["capabilities"])
+
+    # ---------------- gen (manifold3d)
+    add("primitive_box", "gen.primitive", {"shape": "rounded_box", "size": "1,0.5,0.8", "bevel": 0.05, "out": j("rbox.glb")}, None, wt)
+    add("primitive_torus", "gen.primitive", {"shape": "torus", "radius": 0.5, "inner_radius": 0.15, "out": j("torus.glb")}, None,
+        lambda r: (wt(r), close(r["stats"]["volume"], 2 * 3.14159 ** 2 * 0.5 * 0.15 ** 2, 0.03, "torus volume")))
+    add("primitive_cube", "gen.primitive", {"shape": "box", "size": "0.1,0.1,0.1", "out": j("cube.glb")}, None, wt)
+    csg = {"op": "difference", "children": [{"prim": "box", "size": [1, 1, 1]}, {"prim": "cylinder", "radius": 0.3, "height": 2}]}
+    add("csg", "gen.csg", {"tree": csg, "out": j("csg.glb")}, None, wt)
+    add("csg_repeat", "gen.csg", {"tree": csg, "out": j("csg2.glb")}, None, wt)
+    add("extrude", "gen.extrude", {"polygon": [[0, 0], [1, 0], [1, 1], [0.5, 1.5], [0, 1]], "height": 0.2, "edge": "chamfer",
+                                   "edge_size": 0.02, "out": j("extrude.stl")}, None, wt)
+    add("hardsurface_gear", "gen.hardsurface", {"preset": "gear", "out": j("gear.glb")}, None, wt)
+    add("hardsurface_pipe", "gen.hardsurface", {"preset": "pipe", "out": j("pipe.glb")}, None, None)
+    add("scene", "gen.scene", {"spec": {"ground": {"size": [6, 6]}, "objects": [
+        {"name": "crate", "source": {"kind": "hardsurface", "preset": "crate"}, "place_on_ground": True,
+         "array": {"count": [3, 1, 1], "spacing": [1.2, 0, 0]}},
+        {"name": "rocks", "scatter": {"source": {"kind": "rock", "radius": 0.3}, "count": 8, "area": [[-2.5, -2.5], [2.5, 2.5]],
+                                      "min_distance": 0.6}}]}, "out": j("scene.glb")}, None, None)
+
+    # ---------------- gen (Forma)
+    flange = ('units("mm")\nflange = box(80, 40, 8) | bevel(vertical, 4) | cut(cyl(10, 20))\n'
+              '  | cut(cyl(3, 20), at=[(-30,-12,0),(-30,12,0),(30,-12,0),(30,12,0)])')
+    add("forma_flange", "gen.forma", {"script": flange, "unit": "mm", "out": j("flange.glb"), "render": j("flange.png"),
+                                      "draw": j("flange.svg")}, None,
+        lambda r: (wt(r), close(r["stats"]["mesh"]["extents"][0], 0.08, 0.001, "flange width (m)"),
+                   assert_(r["stats"]["parts"]["flange"]["genus"] == 5, "5 through-holes -> genus 5")))
+    add("forma_flange_repeat", "gen.forma", {"script": flange, "unit": "mm", "out": j("flange2.glb")}, None, None)
+    add("forma_step", "gen.forma", {"script": "a = gear(20, m=0.002, h=0.01, bore=0.005)", "out": j("gear.step")}, None,
+        lambda r: assert_(open(j("gear.step")).read(13) == "ISO-10303-21;", "STEP header"))
+    add("forma_ply_via_glb", "gen.forma", {"script": "a = torus(0.5, 0.1) | subsurf(1)", "out": j("ftorus.ply")}, None, None)
+    add("forma_strict_fail", "gen.forma", {"script": "a = box(1,1,1) | cut(box(2,2,2))", "out": j("x.glb")}, "PROCESSING_FAILED", None)
+    add("forma_syntax_err", "gen.forma", {"script": "a = box(1,1", "out": j("x.glb")}, "INPUT_INVALID", None)
+    add("forma_nothing", "gen.forma", {"script": "a = box(1,1,1)"}, "BAD_ARGS", None)
+    add("forma_spec", "gen.forma_spec", {}, None, lambda r: assert_("box(" in r["stats"]["spec"], "spec mentions box("))
+
+    # ---------------- gen (PicoGK)
+    infill = {"op": "subtract", "children": [
+        {"op": "infill", "cell": 6, "wall": 0.6, "skin": 1.2, "child": {"op": "smooth", "r": 2, "mode": "fillet", "child": {
+            "op": "union", "children": [{"op": "box", "size": [40, 30, 10]}, {"op": "cylinder", "a": [0, 0, 0], "b": [0, 0, 25], "r": 8}]}}},
+        {"op": "box", "center": [0, -20, 10], "size": [60, 40, 40]}]}
+    add("voxel_infill", "gen.voxel", {"tree": infill, "voxel_mm": 0.4, "out": j("voxel_infill.glb")}, None, wt)
+    add("voxel_beams_mm", "gen.voxel", {"tree": {"op": "beams", "beams": [[[0, 0, 0], [20, 0, 0], 1.5], [[20, 0, 0], [20, 20, 20], 1.5, 0.8]],
+                                                  "spheres": [[[0, 0, 0], 3]]}, "out_units": "mm", "out": j("beams.stl")}, None, wt)
+    add("voxel_sphere_volume", "gen.voxel", {"tree": {"op": "sphere", "r": 10}, "voxel_mm": 0.2, "out_units": "mm", "out": j("vsphere.stl")}, None,
+        lambda r: (wt(r), close(r["stats"]["volume"], 4 / 3 * 3.14159 * 1000, 0.01, "sphere volume mm3")))
+    add("voxel_empty", "gen.voxel", {"tree": {"op": "subtract", "children": [{"op": "sphere", "r": 5}, {"op": "sphere", "r": 10}]},
+                                     "out": j("x.glb")}, "PROCESSING_FAILED", None)
+    add("voxel_bad_op", "gen.voxel", {"tree": {"op": "teapot"}, "out": j("x.glb")}, "BAD_ARGS", None)
+    add("voxel_too_big", "gen.voxel", {"tree": {"op": "sphere", "r": 1000}, "voxel_mm": 0.1, "out": j("x.glb")}, "RESOURCE_LIMIT", None)
+
+    # ---------------- post
+    add("inspect", "post.inspect", {"input": j("torus.glb")}, None, None)
+    add("features", "post.features", {"input": j("flange.glb"), "unit": "mm"}, None,
+        lambda r: assert_(sorted(round(c["diameter"]) for c in r["stats"]["features"]["cylinders"]) == [6, 6, 6, 6, 20], "bores 4x6 + 20 mm"))
+    add("repair", "post.repair", {"input": j("open_cap.stl"), "out": j("repaired.glb")}, None, None)
+    add("decimate", "post.decimate", {"input": j("voxel_infill.glb"), "out": j("decimated.glb"), "target_faces": 20000}, None, None)
+    add("watertight_fill", "post.watertight", {"input": j("open_cap.stl"), "out": j("wt_fill.glb"), "method": "fill"}, None, wt)
+    add("watertight_voxel", "post.watertight", {"input": j("open_cap.stl"), "out": j("wt_voxel.glb"), "method": "voxel"}, None, wt)
+    add("voxel_remesh", "post.voxel_remesh", {"input": j("torus.glb"), "out": j("torus_remesh.glb"), "offset": 0.02}, None, wt)
+    add("voxel_remesh_open", "post.voxel_remesh", {"input": j("open_cap.stl"), "out": j("x.glb")}, "INPUT_INVALID", None)
+    add("thicken", "post.thicken", {"input": j("open_cap.stl"), "out": j("cap_solid.stl"), "thickness": 0.03, "resolution": 200}, None, wt)
+    add("hollow", "post.hollow", {"input": j("cube.glb"), "out": j("cube_hollow.glb"), "wall": 0.004, "resolution": 200}, None,
+        lambda r: (wt(r), close(r["stats"]["volume_ratio"], 1 - 0.92 ** 3, 0.03, "hollow volume ratio")))
+    add("hollow_gyroid", "post.hollow", {"input": j("cube.glb"), "out": j("cube_gyroid.glb"), "wall": 0.004, "infill": "gyroid",
+                                         "cell": 0.02, "resolution": 160}, None, wt)
+    add("normalize", "post.normalize", {"input": j("beams.stl"), "out": j("beams_norm.glb"), "input_units": "mm", "input_up": "z",
+                                        "scale_mode": "none"}, None, None)
+    add("convert", "post.convert", {"input": j("csg.glb"), "out": j("csg.obj")}, None, None)
+    add("pc2mesh", "post.pc2mesh", {"input": j("points.ply"), "out": j("pc_mesh.ply")}, None, None)
+    add("bevel", "post.bevel", {"input": j("csg.glb"), "out": j("csg_bevel.glb"), "width": 0.02}, None, None)
+    add("missing_input", "post.inspect", {"input": j("does_not_exist.glb")}, "INPUT_NOT_FOUND", None)
+    add("bad_choice", "post.watertight", {"input": j("torus.glb"), "out": j("x.glb"), "method": "magic"}, "BAD_ARGS", None)
+
+    # ---------------- render
+    add("preview", "render.preview", {"input": j("voxel_infill.glb"), "out": j("voxel_infill_sheet.png")}, None, None)
+    add("turntable_mp4", "render.turntable", {"input": j("csg.glb"), "out": j("turntable.mp4"), "frames": 48, "elevation": 25}, None, None)
+
+    # ---------------- image / video
+    add("silhouette", "img.silhouette", {"input": j("star.png"), "out": j("star.glb"), "edge": "round", "edge_size": 0.002}, None, wt)
+    add("silhouette_twotone", "img.silhouette", {"input": j("two_tone.png"), "out": j("two_tone.glb"), "edge": "round",
+                                                 "edge_size": 0.002}, None, wt)
+    add("relief", "img.relief", {"input": j("texture.png"), "out": j("relief.glb"), "grid": 128}, None, None)
+    add("frames", "video.frames", {"input": j("turntable.mp4"), "out_dir": j("frames"), "count": 24}, None, None)
+    add("ext_unavailable", "ext.image_to_3d", {"input": j("star.png"), "out": j("x.glb")}, "EXTERNAL_UNAVAILABLE", None)
+    add("triposr", "img.triposr", {"input": j("star.png"), "out": j("triposr.glb"), "resolution": 128}, None, None, slow=True)
+    add("sfm", "video.sfm", {"input": j("turntable.mp4"), "out_dir": j("sfm"), "frames": 36}, None, None, slow=True)
+    return [c for c in C if not (quick and c[5])]
+
+
+def assert_(cond, msg):
+    assert cond, msg
+
+
+def probe_deps():
+    """Ask sys.doctor what is actually usable here -> {key: bool}."""
+    _rc, res, _dt = a3d("sys.doctor", {"render_check": True})
+    st = res.get("stats", {})
+    have = {k: bool(v) for k, v in (st.get("modules") or {}).items() if not k.endswith("_error")}
+    have.update({k: bool(v) for k, v in (st.get("capabilities") or {}).items()})
+    return have
+
+
+def artifact_graph(all_cases):
+    """(producer_of, consumes) keyed by artifact basename and case id, derived from the cases' own arguments."""
+    producer = {}
+    for cid, _tool, args, *_ in all_cases:
+        for k, v in args.items():
+            if k in OUT_KEYS and isinstance(v, str):
+                producer.setdefault(os.path.basename(v), cid)
+    consumes = {}
+    for cid, _tool, args, *_ in all_cases:
+        for k, v in args.items():
+            if k in IN_KEYS and isinstance(v, str):
+                b = os.path.basename(v)
+                if producer.get(b, cid) != cid:
+                    consumes.setdefault(cid, set()).add(b)
+    return producer, consumes
+
+
+def judge(cid, tool, expect, check, rc, res):
+    """-> list of problems (empty means PASS)."""
+    problems = []
+    if "_stdout_not_json" in res:
+        problems.append(f"stdout is not JSON: {res['_stdout_not_json']!r} stderr: {res['_stderr'][-400:]!r}")
+    elif expect is None:
+        if not res.get("ok"):
+            problems.append(f"expected ok, got {res.get('error')}")
+        elif rc != 0:
+            problems.append(f"ok but exit code {rc}")
+        for p in res.get("outputs", []):
+            if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                problems.append(f"output missing/empty: {p}")
+        if res.get("ok") and check:
+            try:
+                check(res)
+            except AssertionError as e:
+                problems.append(f"check failed: {e}")
+            except Exception as e:  # noqa: BLE001
+                problems.append(f"check crashed: {e.__class__.__name__}: {e}")
+    else:
+        code = (res.get("error") or {}).get("code")
+        if res.get("ok") or code != expect:
+            problems.append(f"expected error {expect}, got ok={res.get('ok')} code={code}")
+        if rc != EXIT[expect]:
+            problems.append(f"expected exit {EXIT[expect]}, got {rc}")
+    return problems
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--quick", action="store_true", help="skip img.triposr and video.sfm (several minutes on CPU)")
+    ap.add_argument("--core-only", action="store_true", help="also skip cases needing an optional dependency")
+    ap.add_argument("--only", default="", help="run only case ids containing this substring (prerequisites are rebuilt)")
+    ap.add_argument("--out", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "a3d_selftest"))
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    make_assets(a.out)
+
+    from agent3d.core import list_tools
+
+    all_cases = cases(a.out, a.quick)
+    covered = {c[1] for c in cases(a.out, False)}
+    uncovered = sorted({t["name"] for t in list_tools()} - covered)
+    have = probe_deps()
+    producer, consumes = artifact_graph(all_cases)
+    by_id = {c[0]: c for c in all_cases}
+
+    report, fails, skipped = [], 0, 0
+    ran: dict[str, str] = {}  # case id -> PASS | FAIL | SKIP
+
+    def run_case(cid, depth=0):
+        """Run a case and its missing prerequisites. Returns its status."""
+        nonlocal fails, skipped
+        if cid in ran:
+            return ran[cid]
+        cid_, tool, args, expect, check, _slow = by_id[cid]
+        missing = [d for d in NEEDS.get(cid, ()) if not have.get(d)]
+        if a.core_only and set(NEEDS.get(cid, ())) & OPTIONAL:
+            missing = missing or [f"--core-only skips {sorted(set(NEEDS.get(cid, ())) & OPTIONAL)}"]
+        if missing:
+            ran[cid] = "SKIP"
+            skipped += 1
+            report.append({"id": cid, "tool": tool, "status": "SKIP", "seconds": 0.0, "problems": [],
+                           "outputs": [], "level": None, "warnings": [], "skipped_because": missing})
+            print(f"SKIP {cid:24s} {tool:20s} {'':7s}  missing: {', '.join(missing)}", flush=True)
+            return "SKIP"
+        for b in sorted(consumes.get(cid, ())):
+            if not os.path.exists(os.path.join(a.out, b)) and depth < 8:
+                pid = producer[b]
+                if run_case(pid, depth + 1) != "PASS":
+                    ran[cid] = "SKIP"
+                    skipped += 1
+                    report.append({"id": cid, "tool": tool, "status": "SKIP", "seconds": 0.0, "problems": [],
+                                   "outputs": [], "level": None, "warnings": [],
+                                   "skipped_because": [f"prerequisite case '{pid}' did not produce {b}"]})
+                    print(f"SKIP {cid:24s} {tool:20s} {'':7s}  prerequisite '{pid}' unavailable", flush=True)
+                    return "SKIP"
+        rc, res, dt = a3d(tool, args)
+        problems = judge(cid, tool, expect, check, rc, res)
+        status = "PASS" if not problems else "FAIL"
+        ran[cid] = status
+        fails += bool(problems)
+        outs = res.get("outputs", [])
+        print(f"{status} {cid:24s} {tool:20s} {dt:7.1f}s  " + ("; ".join(problems) if problems else
+              (f"-> {os.path.basename(outs[0])}" if outs else (f"error {expect} as expected" if expect else ""))), flush=True)
+        report.append({"id": cid, "tool": tool, "status": status, "seconds": round(dt, 2), "problems": problems,
+                       "outputs": outs, "level": res.get("level"), "warnings": res.get("warnings", [])})
+        return status
+
+    for cid, *_ in all_cases:
+        if a.only and a.only not in cid:
+            continue
+        run_case(cid)
+
+    det = []
+    for x, y in (("csg.glb", "csg2.glb"), ("flange.glb", "flange2.glb")):
+        px, py = os.path.join(a.out, x), os.path.join(a.out, y)
+        if os.path.isfile(px) and os.path.isfile(py):
+            same = sha(px) == sha(py)
+            det.append({"pair": [x, y], "byte_identical": same})
+            print(f"{'PASS' if same else 'FAIL'} determinism {x} == {y}")
+            fails += not same
+    if uncovered and not a.only:
+        print(f"FAIL coverage: tools without a selftest case: {uncovered}")
+        fails += 1
+    summary = {"passed": sum(r["status"] == "PASS" for r in report), "failed": fails, "skipped": skipped,
+               "cases": len(report), "quick": a.quick, "core_only": a.core_only, "uncovered_tools": uncovered,
+               "determinism": det, "results": report}
+    with open(os.path.join(a.out, "selftest_report.json"), "w") as f:
+        json.dump(summary, f, indent=2)
+    print(f"\n{summary['passed']}/{len(report)} cases passed, {fails} failure(s), {skipped} skipped. "
+          f"Report: {os.path.join(a.out, 'selftest_report.json')}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

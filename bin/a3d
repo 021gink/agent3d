@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Entry point for agents. Uses the toolkit venv created by setup.sh.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+A3D_HOME="${A3D_CACHE:-$HOME/.cache/agent3d}"
+PY="${A3D_PYTHON:-$A3D_HOME/venv/bin/python}"
+if [[ ! -x "$PY" ]]; then
+  printf '{"ok": false, "error": {"code": "DEPENDENCY_MISSING", "message": "toolkit venv not found at %s", "hint": "run bash %s/setup.sh", "details": {}}}\n' "$PY" "$HERE"
+  exit 5
+fi
+export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-osmesa}"
+# setup.sh writes this when it had to unpack the Mesa GL stack without root.
+[[ -f "$A3D_HOME/env.sh" ]] && . "$A3D_HOME/env.sh"
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONHASHSEED=0
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$(nproc)}"
+exec "$PY" -m agent3d "$@"

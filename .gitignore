@@ -1,0 +1,19 @@
+# Generated assets and example outputs are not part of the library
+/examples/
+out/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Local environment
+.env
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

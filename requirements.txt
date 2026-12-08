@@ -1,0 +1,25 @@
+# Core (always installed). Versions are the ones verified by tests/selftest.py on Python 3.11.
+numpy==2.4.6
+scipy==1.17.1
+trimesh==5.2.2
+manifold3d==3.5.5
+fast-simplification==0.2.0
+pymeshlab==2023.12.post3
+open3d==0.19.0
+opencv-python-headless
+pillow==13.0.0
+scikit-image==0.26.0
+networkx==3.6.1
+shapely==2.2.0
+mapbox-earcut==2.1.0
+rtree==1.4.1
+pycolmap==4.2.1
+pyrender==0.1.18
+# pyrender 0.1.18 pins pyglet==1.4.0b1, a pre-release: resolvers refuse it unless it is requested explicitly.
+pyglet==1.4.0b1
+PyOpenGL==3.1.9
+onnxruntime==1.32.0
+rembg==2.0.89
+jsonschema==4.26.0
+# PicoGK kernel (LEAP 71) via the community PicoPie binding; manylinux wheel bundles the native runtime + OpenVDB.
+picopie==0.7.0

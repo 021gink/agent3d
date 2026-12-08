@@ -1,0 +1,2 @@
+# pyrender 0.1.18 pins networkx==2.2 (unmaintained pin); it works with networkx 3.x (verified by selftest).
+networkx==3.6.1
