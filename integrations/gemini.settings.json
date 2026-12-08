@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agent3d": {
+      "command": "/ABSOLUTE/PATH/TO/agent3d/bin/a3d-mcp",
+      "timeout": 1800000,
+      "trust": false
+    }
+  },
+  "context": {
+    "fileName": ["GEMINI.md", "AGENTS.md"]
+  }
+}

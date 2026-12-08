@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agent3d viewer</title>
+  <!--A3D_CONFIG-->
+  <script type="importmap">
+  {"imports": {"three": "./three/build/three.module.js", "three/addons/": "./three/examples/jsm/"}}
+  </script>
+  <style>
+    :root { --bg: #cfd1d4; --ink: #1d2024; --muted: #5b6068; --panel: rgba(255,255,255,0.82); --line: rgba(29,32,36,0.12); }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+      font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+    #a3d-canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+    #a3d-ui { position: fixed; left: 16px; right: 16px; bottom: 16px; display: flex; flex-wrap: wrap; gap: 12px;
+      align-items: center; justify-content: space-between; padding: 10px 14px; border: 1px solid var(--line);
+      border-radius: 10px; background: var(--panel); backdrop-filter: blur(8px); }
+    #a3d-ui[hidden] { display: none; }
+    .a3d-id { display: flex; flex-direction: column; min-width: 0; }
+    #a3d-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #a3d-meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+    .a3d-modes { display: flex; gap: 6px; flex-wrap: wrap; }
+    .a3d-modes button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line);
+      background: transparent; color: var(--ink); cursor: pointer; }
+    .a3d-modes button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .a3d-modes button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main>
+    <canvas id="a3d-canvas" aria-label="Interactive 3D model viewer. Drag to orbit, scroll to zoom."></canvas>
+    <div id="a3d-ui" hidden>
+      <div class="a3d-id"><span id="a3d-title"></span><span id="a3d-meta"></span></div>
+      <div class="a3d-modes" role="group" aria-label="Display mode">
+        <button type="button" data-mode="beauty" aria-pressed="true">Beauty</button>
+        <button type="button" data-mode="clay" aria-pressed="false">Clay</button>
+        <button type="button" data-mode="normals" aria-pressed="false">Normals</button>
+        <button type="button" data-mode="wireframe" aria-pressed="false">Wire</button>
+        <button type="button" id="a3d-rotate" aria-pressed="false">Turntable</button>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="./viewer.js"></script>
+</body>
+</html>

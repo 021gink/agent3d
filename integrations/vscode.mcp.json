@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "agent3d": {
+      "type": "stdio",
+      "command": "/ABSOLUTE/PATH/TO/agent3d/bin/a3d-mcp"
+    }
+  }
+}

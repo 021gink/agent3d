@@ -5,7 +5,8 @@
 #   bash setup.sh                 core stack (~1.2 GB venv + picopie/PicoGK 6 MB + forma 3 MB, ~1-2 min)
 #   bash setup.sh --with-ml       + torch CPU / transformers (needed by img.relief, img.triposr)  (~1.5 GB)
 #   bash setup.sh --with-triposr  + TripoSR source (pinned commit) and 1.6 GB weights (implies --with-ml)
-#   bash setup.sh --with-blender  + Blender 4.2 LTS binary (FBX/USD export, Cycles render)        (~1 GB)
+#   bash setup.sh --with-blender  + Blender 4.2 LTS binary (look.apply bake, render.studio, FBX/USD)  (~1 GB)
+#   bash setup.sh --with-web      + three.js 0.170.0 + Playwright Chromium (render.web, web.package)  (~250 MB, needs node >= 18)
 #   bash setup.sh --all
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,15 +15,18 @@ VENV="$A3D_HOME/venv"
 TRIPOSR_COMMIT="107cefdc244c39106fa830359024f6a2f1c78871"
 TRIPOSR_SHA256="429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee"
 BLENDER_SERIES="4.2"
+THREE_VERSION="0.170.0"
+PLAYWRIGHT_RANGE="^1.48.0"
 FORMA_VERSION="0.4.6"
 FORMA_SHA256_X86_64="28716daf052b2cbb61773b75af420fb7f5ccf04e3617fb230baa583d2966fcd4"
-WITH_ML=0; WITH_TRIPOSR=0; WITH_BLENDER=0
+WITH_ML=0; WITH_TRIPOSR=0; WITH_BLENDER=0; WITH_WEB=0
 for a in "$@"; do
   case "$a" in
     --with-ml) WITH_ML=1 ;;
     --with-triposr) WITH_ML=1; WITH_TRIPOSR=1 ;;
     --with-blender) WITH_BLENDER=1 ;;
-    --all) WITH_ML=1; WITH_TRIPOSR=1; WITH_BLENDER=1 ;;
+    --with-web) WITH_WEB=1 ;;
+    --all) WITH_ML=1; WITH_TRIPOSR=1; WITH_BLENDER=1; WITH_WEB=1 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -182,6 +186,37 @@ if [[ $WITH_BLENDER == 1 && ! -x "$A3D_HOME/blender/blender" ]]; then
   curl -sSfL -o "$A3D_HOME/blender.tar.xz" "https://download.blender.org/release/Blender$BLENDER_SERIES/$F"
   tar -xf "$A3D_HOME/blender.tar.xz" -C "$A3D_HOME" && rm "$A3D_HOME/blender.tar.xz"
   mv "$A3D_HOME"/blender-"$BLENDER_SERIES".*-linux-x64 "$A3D_HOME/blender"
+fi
+
+if [[ $WITH_BLENDER == 1 && -x "$A3D_HOME/blender/blender" ]]; then
+  if ! "$A3D_HOME/blender/blender" --background --factory-startup --python-expr "import bpy" >/dev/null 2>&1; then
+    say "WARN: Blender does not start (missing X11/GL libs?). Install: sudo dnf install -y $SYS_PKGS_RPM"
+    say "      or: sudo apt-get install -y $SYS_PKGS_DEB"
+  fi
+fi
+
+if [[ $WITH_WEB == 1 ]]; then
+  if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
+    say "WARN: node/npm not on PATH; render.web / web.package (offline) unavailable. Install Node.js >= 18."
+  else
+    WEB="$A3D_HOME/web"; mkdir -p "$WEB"
+    [[ -f "$WEB/package.json" ]] || printf '{"name":"agent3d-web","private":true}\n' > "$WEB/package.json"
+    say "installing three@$THREE_VERSION + playwright into $WEB"
+    npm install --prefix "$WEB" --silent --no-audit --no-fund "three@$THREE_VERSION" "playwright@$PLAYWRIGHT_RANGE"
+    say "installing Playwright Chromium"
+    ( cd "$WEB" && npx --yes playwright install chromium >/dev/null ) || say "WARN: chromium download failed"
+    HS="$(ls -d "$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | tail -1 || true)"
+    if [[ -n "$HS" ]] && ldd "$HS" 2>/dev/null | grep -q "not found"; then
+      MISSING="$(ldd "$HS" | awk '/not found/{print $1}' | tr '\n' ' ')"
+      if sudo -n true 2>/dev/null && command -v apt-get >/dev/null; then
+        ( cd "$WEB" && sudo -n npx --yes playwright install-deps chromium >/dev/null 2>&1 ) || true
+      elif sudo -n true 2>/dev/null && command -v dnf >/dev/null; then
+        sudo -n dnf install -y -q nspr nss nss-util atk at-spi2-atk at-spi2-core dbus-libs libXcomposite libXdamage \
+          libXrandr alsa-lib mesa-libgbm libdrm cups-libs pango cairo >/dev/null 2>&1 || true
+      fi
+      ldd "$HS" 2>/dev/null | grep -q "not found" && say "WARN: Chromium still misses libs: $MISSING (render.web unavailable)"
+    fi
+  fi
 fi
 
 say "done. verify with: $HERE/bin/a3d sys.doctor"

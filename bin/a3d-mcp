@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# MCP stdio server for Claude Code, Codex, Cursor, Windsurf, Gemini CLI, Copilot, Antigravity.
+# Uses the same venv as bin/a3d. Optional: A3D_MCP_GROUPS=gen,look,render,qa,web,pipe to shrink the tool list.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+A3D_HOME="${A3D_CACHE:-$HOME/.cache/agent3d}"
+PY="${A3D_PYTHON:-$A3D_HOME/venv/bin/python}"
+if [[ ! -x "$PY" ]]; then
+  echo "agent3d: toolkit venv not found at $PY; run bash $HERE/setup.sh" >&2
+  exit 5
+fi
+export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-osmesa}"
+[[ -f "$A3D_HOME/env.sh" ]] && . "$A3D_HOME/env.sh"
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONHASHSEED=0
+exec "$PY" -m agent3d.mcp_server "$@"

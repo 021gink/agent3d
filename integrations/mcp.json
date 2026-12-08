@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agent3d": {
+      "command": "/ABSOLUTE/PATH/TO/agent3d/bin/a3d-mcp",
+      "env": {
+        "A3D_MCP_GROUPS": "sys,gen,post,look,render,qa,web,pipe,blender"
+      }
+    }
+  }
+}

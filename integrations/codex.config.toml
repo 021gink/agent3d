@@ -1,0 +1,8 @@
+# Append to ~/.codex/config.toml
+[mcp_servers.agent3d]
+command = "/ABSOLUTE/PATH/TO/agent3d/bin/a3d-mcp"
+startup_timeout_sec = 30
+tool_timeout_sec = 1800
+
+[mcp_servers.agent3d.env]
+A3D_MCP_GROUPS = "sys,gen,post,look,render,qa,web,pipe,blender"

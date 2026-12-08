@@ -33,8 +33,10 @@ EXIT = {"BAD_ARGS": 2, "INPUT_NOT_FOUND": 3, "INPUT_INVALID": 4, "DEPENDENCY_MIS
 
 # Dependencies probed through sys.doctor (stats.modules / stats.capabilities). Everything not listed in OPTIONAL
 # ships with the core requirements.txt.
-OPTIONAL = {"forma", "blender", "torch", "transformers", "triposr_weights", "osmesa", "ffmpeg", "pycolmap"}
+OPTIONAL = {"forma", "blender", "torch", "transformers", "triposr_weights", "osmesa", "ffmpeg", "pycolmap", "web"}
 NEEDS = {
+    "look_blender": ("blender",), "studio": ("blender",), "studio_turntable_gif": ("blender",), "blender_script": ("blender",),
+    "web_render": ("web",),
     "forma_flange": ("forma",), "forma_flange_repeat": ("forma",), "forma_step": ("forma",),
     "forma_ply_via_glb": ("forma",), "forma_strict_fail": ("forma",), "forma_syntax_err": ("forma",),
     "forma_nothing": ("forma",), "forma_spec": ("forma",), "features": ("forma",),
@@ -118,6 +120,20 @@ def make_assets(d):
     tmp = trimesh.creation.box((1, 1, 1))
     pc = trimesh.PointCloud(tmp.sample(4000, return_index=False) if hasattr(tmp, "sample") else tmp.vertices)
     pc.export(os.path.join(d, "points.ply"))
+
+    # qa.check fixture: a base resting on y=0, a lid touching it, and a Z-axis screw (r=0.03)
+    # centred at y=0.8 -> lowest point 0.77 above ground, 0.32 above the lid top (0.45).
+    base = trimesh.creation.box((1.0, 0.4, 0.6))
+    base.apply_translation((0, 0.2, 0))
+    lid = trimesh.creation.box((0.9, 0.05, 0.5))
+    lid.apply_translation((0, 0.425, 0))
+    screw = trimesh.creation.cylinder(radius=0.03, height=0.1)
+    screw.apply_translation((0.3, 0.8, 0))
+    trimesh.Scene({"base": base, "lid": lid, "screw": screw}).export(os.path.join(d, "qa_float.glb"))
+
+    with open(os.path.join(d, "twist.py"), "w") as f:
+        f.write("for o in A3D_OBJECTS:\n    m = o.modifiers.new('tw', 'SIMPLE_DEFORM')\n    m.deform_method = 'TWIST'\n"
+                "    m.angle = A3D_ARGS.get('angle', 0.5)\nA3D_RESULT['n'] = len(A3D_OBJECTS)\n")
 
 
 def cases(o, quick):
@@ -204,6 +220,45 @@ def cases(o, quick):
     # ---------------- render
     add("preview", "render.preview", {"input": j("voxel_infill.glb"), "out": j("voxel_infill_sheet.png")}, None, None)
     add("turntable_mp4", "render.turntable", {"input": j("csg.glb"), "out": j("turntable.mp4"), "frames": 48, "elevation": 25}, None, None)
+
+    # ---------------- look-dev / QA / three.js / pipeline
+    add("look_library", "look.library", {}, None,
+        lambda r: assert_("painted_metal" in r["stats"]["materials"] and "studio" in r["stats"]["rigs"], "library lists presets and rigs"))
+    add("look_trimesh", "look.apply", {"input": j("scene.glb"), "out": j("scene_tm.glb"), "palette": "scifi", "backend": "trimesh"}, None,
+        lambda r: assert_(r["stats"]["materials"], "trimesh backend assigned materials"))
+    add("look_blender", "look.apply", {"input": j("gear.glb"), "out": j("gear_look.glb"), "palette": "industrial",
+                                       "bake_size": 256, "bevel": 0.004}, None,
+        lambda r: assert_(r["stats"]["baked"] and r["stats"]["uv_unwrapped"], "procedural channels baked + UVs"))
+    add("look_bad_palette", "look.apply", {"input": j("gear.glb"), "out": j("x.glb"), "palette": "neon"}, "BAD_ARGS", None)
+    add("look_bad_material", "look.apply", {"input": j("gear.glb"), "out": j("x.glb"), "materials": {"*": "unobtainium"},
+                                            "backend": "trimesh"}, "BAD_ARGS", None)
+    add("qa_floating", "qa.check", {"input": j("qa_float.glb")}, None,
+        lambda r: (assert_(not r["stats"]["checks"]["no_floating_parts"], "floating screw detected"),
+                   close(r["stats"]["floating"][0]["lift_m"], 0.77, 0.02, "screw height above ground"),
+                   close(r["stats"]["floating"][0]["gap_m"], 0.32, 0.08, "screw gap to lid")))
+    add("qa_gear", "qa.check", {"input": j("gear.glb"), "symmetry": "x"}, None,
+        lambda r: assert_(r["stats"]["checks"]["no_floating_parts"] and r["stats"]["checks"]["stable"], f"gear: {r['stats']['hints']}"))
+    add("qa_baked", "qa.check", {"input": j("gear_look.glb"), "require_uv": "true", "require_materials": "true"}, None,
+        lambda r: assert_(r["stats"]["parts"] == 1 and r["stats"]["passed"],
+                          f"UV seams must not split a baked part: parts={r['stats']['parts']} hints={r['stats']['hints']}"))
+    add("studio", "render.studio", {"input": j("gear_look.glb"), "out": j("gear_studio.png"), "width": 320, "height": 240,
+                                    "samples": 8}, None, lambda r: assert_(r["stats"]["image"]["mean_luminance"] > 0.05, "not black"))
+    add("studio_turntable_gif", "render.studio", {"input": j("gear.glb"), "out": j("gear_tt.gif"), "mode": "clay", "rig": "turntable",
+                                                  "frames": 4, "width": 160, "height": 120, "samples": 4}, None, None)
+    add("studio_bad_ext", "render.studio", {"input": j("gear.glb"), "out": j("x.jpg")}, "BAD_ARGS", None)
+    add("blender_script", "blender.script", {"script_file": j("twist.py"), "input": j("gear.glb"), "out": j("gear_twist.glb"),
+                                             "script_args": {"angle": 0.5}}, None,
+        lambda r: assert_(r["stats"]["result"]["n"] >= 1, "script saw imported objects"))
+    add("web_render", "render.web", {"input": j("gear_look.glb"), "out": j("gear_web.png"), "views": 2, "width": 320, "height": 240}, None,
+        lambda r: assert_(r["stats"]["three"]["textures"] > 0 and r["stats"]["three"]["meshes_without_uv"] == 0, "baked maps reach three.js"))
+    add("web_render_stl", "render.web", {"input": j("extrude.stl"), "out": j("x.png")}, "INPUT_INVALID", None)
+    add("web_package", "web.package", {"input": j("gear.glb"), "out_dir": j("gear_site"), "offline": "false"}, None,
+        lambda r: assert_("cdn.jsdelivr.net" in open(r["outputs"][0]).read(), "CDN importmap"))
+    add("pipe", "pipe.run", {"workdir": j("pipe"), "steps": [
+        {"id": "p", "tool": "gen.primitive", "args": {"shape": "rounded_box", "size": "0.2,0.1,0.1", "bevel": 0.01, "out": "p.glb"}},
+        {"tool": "qa.check", "args": {"input": "${p.outputs.0}"}}]}, None,
+        lambda r: assert_(r["stats"]["ok_steps"] == 2, "both steps ran"))
+    add("pipe_bad_ref", "pipe.run", {"steps": [{"tool": "qa.check", "args": {"input": "${nope.outputs.0}"}}]}, "BAD_ARGS", None)
 
     # ---------------- image / video
     add("silhouette", "img.silhouette", {"input": j("star.png"), "out": j("star.glb"), "edge": "round", "edge_size": 0.002}, None, wt)

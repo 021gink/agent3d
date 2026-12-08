@@ -13,7 +13,7 @@ from .core import EXIT_CODES, LEVELS, VERSION, ToolError, get_tool, list_tools, 
 
 USAGE = """agent3d {v}
 usage:
-  a3d list [--level stable|usable|experimental|unavailable] [--category gen|post|img|video|render|ext|sys]
+  a3d list [--level stable|usable|experimental|unavailable] [--category gen|post|look|render|qa|web|pipe|blender|img|video|ext|sys]
   a3d describe <tool>
   a3d <tool> --param value [--flag] ...
   a3d <tool> --args-json '{{"param": value}}'      (or --args-json @file.json)

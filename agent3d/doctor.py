@@ -40,6 +40,14 @@ TOOL_NEEDS = {
     "video.frames": ["ffmpeg", "cv2"],
     "video.sfm": ["pycolmap"],
     "ext.image_to_3d": ["FAL_KEY"],
+    "look.library": [],
+    "look.apply": ["trimesh"],
+    "render.studio": ["blender"],
+    "blender.script": ["blender"],
+    "render.web": ["web"],
+    "web.package": [],
+    "qa.check": ["trimesh", "scipy", "shapely"],
+    "pipe.run": [],
     "sys.doctor": [],
 }
 
@@ -72,6 +80,7 @@ def doctor(render_check):
     from .blender import find_blender
     from .gen_forma import FORMA_VERSION, forma_version
     from .img_triposr import paths
+    from . import web as _web
 
     mods = {}
     for m in MODULES:
@@ -91,6 +100,9 @@ def doctor(render_check):
         "triposr_weights": os.path.isfile(os.path.join(md, "model.ckpt")) and os.path.isdir(os.path.join(src, "tsr")),
         "FAL_KEY": bool(os.environ.get("FAL_KEY")),
         "cuda": False,
+        "node": shutil.which("node"),
+        "three": _web.three_version(),
+        "web": bool(shutil.which("node") and _web.node_modules() and _web.three_dir()),
     }
     try:
         import torch

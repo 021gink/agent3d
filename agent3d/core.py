@@ -18,7 +18,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 LEVELS = {
     "stable": "Deterministic, covered by selftest, safe in unattended pipelines.",
@@ -219,7 +219,7 @@ def tool(name: str, *, level: str, summary: str, params: list[P], limits: list[s
 def _load_all() -> None:
     # Import for registration side-effects. Heavy deps are imported lazily inside tools.
     from . import (gen_basic, gen_hardsurface, gen_scene, gen_forma, gen_voxel, post, render, img2d, img_triposr,  # noqa: F401
-                   video, external, doctor)
+                   video, external, doctor, lookdev, web, qa, pipeline)
 
 
 def get_tool(name: str) -> Tool:
@@ -282,6 +282,10 @@ def run(name: str, **kwargs) -> dict:
     except MemoryError:
         return {"ok": False, "tool": name, "elapsed_s": round(time.time() - t0, 3),
                 "error": ToolError("RESOURCE_LIMIT", "out of memory", hint="lower resolution / face count").to_dict()}
+    except ModuleNotFoundError as e:
+        return {"ok": False, "tool": name, "elapsed_s": round(time.time() - t0, 3),
+                "error": ToolError("DEPENDENCY_MISSING", f"python module '{e.name}' unavailable: {e}",
+                                   hint="run public/agent3d/setup.sh (or `a3d sys.doctor` to see what is missing)").to_dict()}
     except Exception as e:  # unexpected bug: surface it, do not hide it
         tb = traceback.format_exc(limit=6)
         log(tb)

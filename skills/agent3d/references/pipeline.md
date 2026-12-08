@@ -1,0 +1,40 @@
+# agent3d tool map
+
+`bin/a3d describe <tool>` is authoritative (params, defaults, limits). Timings measured on a 2 vCPU sandbox.
+
+| Stage | Tool | Use for | Typical time |
+|---|---|---|---|
+| shape | `gen.forma` | mechanical / hard-surface CAD, exact booleans, bevels, threads, gears, STEP | ms - s |
+| shape | `gen.hardsurface` | presets: gear, pipe, panel, crate, bracket, greeble | < 1 s |
+| shape | `gen.primitive`, `gen.csg`, `gen.extrude` | quick parts and boolean trees | < 1 s |
+| shape | `gen.scene` | layout: arrays, scatter, named nodes, ground | < 2 s |
+| shape | `gen.voxel` | organic / lattice / infill (PicoGK) | s - min |
+| shape | `img.silhouette`, `img.relief`, `img.triposr` | from images | s - min |
+| fix | `post.repair`, `post.watertight`, `post.decimate`, `post.normalize`, `post.bevel` | mesh hygiene | s |
+| check | `post.inspect`, `post.features` | stats, CAD features (bores, planes) | < 1 s |
+| check | `qa.check` | physics + readiness gate (floating, contact, penetration, stability, symmetry, size, budget) | 1-10 s |
+| look | `look.library` | materials / palettes / rigs vocabulary | instant |
+| look | `look.apply` | PBR materials, wear, UVs, bake -> GLB | 5-90 s |
+| render | `render.preview` | OSMesa contact sheet, clay / normals | < 1 s |
+| render | `render.web` | three.js r170 in headless Chromium + engine stats | 3-10 s |
+| render | `render.studio` | Cycles hero still / turntable | 10 s - min |
+| ship | `web.package` | static three.js viewer folder | < 1 s |
+| ship | `post.convert` | FBX / USD / OBJ / STL / blend | s |
+| escape | `blender.script` | any bpy code headless | - |
+| orchestrate | `pipe.run` | multi-step recipes, `preset=hero_asset` | sum of steps |
+
+## Render quality knobs (render.studio)
+
+- `samples`: 32 draft, 96 default, 256+ for glass / dark scenes. OIDN denoise is always on.
+- `width/height`: 960x720 for review, 1920x1440 for delivery.
+- `lens`: 35 (wide, dramatic), 50 (neutral), 70-85 (product, minimal distortion).
+- `az/el`: hero angle is around az 30-45, el 10-20. Low el (5-10) makes objects look larger and heroic.
+- `ground`: `sweep` (seamless studio), `floor` (reflective dark), `shadow_catcher` (+ `transparent=true` for compositing), `none`.
+- `light_gain`: global exposure trim when `stats.image` reports clipping or darkness.
+
+## three.js integration (render.web, web.package)
+
+- Same rig names as Blender: the `web` block of each rig drives background, IBL intensity and exposure.
+- Viewer: RoomEnvironment PMREM IBL, AgX tone mapping, PCF soft shadows, orbit controls, Draco + Meshopt decoders.
+- `stats.three` is what a real engine sees: if `meshes_without_uv > 0` or `textures == 0` after look.apply, baking failed.
+- Packaged viewer is plain static files; serve with any HTTP server. `offline=false` uses the jsDelivr CDN for three.

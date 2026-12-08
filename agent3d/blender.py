@@ -70,6 +70,48 @@ def find_blender() -> str | None:
     return None
 
 
+PIPELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bpy_scripts", "a3d_bpy.py")
+
+
+def blender_version() -> str | None:
+    exe = find_blender()
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60).stdout
+        first = out.strip().splitlines()[0] if out.strip() else ""
+        return first.replace("Blender", "").strip() or None
+    except Exception:
+        return None
+
+
+def run_pipeline(args: dict, timeout: int = 900) -> dict:
+    """Run bpy_scripts/a3d_bpy.py with a JSON args file. Returns the script's result dict."""
+    exe = find_blender()
+    if not exe:
+        raise ToolError("DEPENDENCY_MISSING", "Blender binary not found",
+                        hint="bash setup.sh --with-blender (Blender 4.2 LTS) or set A3D_BLENDER=/path/to/blender")
+    with tempfile.TemporaryDirectory(prefix="a3d_bpy_") as td:
+        ap = os.path.join(td, "args.json")
+        rp = os.path.join(td, "result.json")
+        with open(ap, "w") as f:
+            json.dump(args, f)
+        cmd = [exe, "--background", "--factory-startup", "--python-exit-code", "3", "--python", PIPELINE, "--", ap, rp]
+        env = dict(os.environ)
+        env.setdefault("OMP_NUM_THREADS", str(os.cpu_count() or 2))
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired:
+            raise ToolError("TIMEOUT", f"Blender exceeded {timeout}s", hint="lower samples/resolution/bake_size or raise timeout_s")
+        if p.returncode != 0 or not os.path.isfile(rp):
+            tail = (p.stdout + p.stderr)[-3000:]
+            err = next((ln for ln in reversed(tail.splitlines()) if "Error" in ln or "error" in ln), "")
+            raise ToolError("PROCESSING_FAILED", f"Blender pipeline failed (exit {p.returncode}): {err[:300]}",
+                            details={"stages": args.get("stages"), "log_tail": tail})
+        with open(rp) as f:
+            return json.load(f)
+
+
 def run_script(op: str, args: dict, timeout: int = 600) -> dict:
     exe = find_blender()
     if not exe:
