@@ -144,6 +144,11 @@ def main(argv: list[str] | None = None) -> int:
     except ToolError as e:
         _emit({"ok": False, "error": e.to_dict()}, real_stdout)
         return EXIT_CODES[e.code]
+    except Exception as e:  # importing a tool module can fail on a missing dependency: keep the JSON contract
+        _emit({"ok": False, "tool": cmd, "error": {"code": "INTERNAL", "message": f"{type(e).__name__}: {e}",
+                                                   "hint": "run `a3d sys.doctor` to see which dependencies are missing"}},
+              real_stdout)
+        return EXIT_CODES["INTERNAL"]
     finally:
         sys.stdout.flush()
         os.dup2(real_stdout, 1)
