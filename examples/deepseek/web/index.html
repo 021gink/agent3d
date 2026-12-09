@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>DeepSeek-V3 token flow</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070c; overflow: hidden;
+    font-family: "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; color: #e8ecf4; }
+  canvas { display: block; }
+  #hud { position: fixed; left: 0; top: 0; padding: 24px 90px 40px 28px; width: 420px; pointer-events: none;
+    background: linear-gradient(90deg, rgba(4,6,10,.88) 0%, rgba(4,6,10,.62) 62%, rgba(4,6,10,0) 100%); }
+  #scrim { position: fixed; left: 0; right: 0; bottom: 0; height: 150px; pointer-events: none;
+    background: linear-gradient(0deg, rgba(4,6,10,.9) 0%, rgba(4,6,10,0) 100%); }
+  #hud h1 { font-size: 21px; font-weight: 600; margin: 0 0 4px; letter-spacing: .2px; }
+  #hud .sub { font-size: 13px; color: #8c96aa; margin: 0 0 18px; }
+  .stage { font-size: 15px; color: #ffd166; min-height: 22px; margin-bottom: 12px; }
+  .row { font-size: 13px; color: #8c96aa; margin: 5px 0; }
+  .row b { color: #e8ecf4; font-weight: 600; }
+  .chips { display: inline-flex; gap: 4px; flex-wrap: wrap; vertical-align: middle; }
+  .chip { width: 18px; height: 18px; border-radius: 3px; font-size: 10px; line-height: 18px; text-align: center;
+    color: #05070c; font-weight: 700; }
+  #legend { position: fixed; right: 28px; top: 24px; width: 300px; font-size: 12.5px; color: #aab3c5; pointer-events: none; }
+  #legend div { margin: 7px 0; display: flex; gap: 9px; align-items: baseline; }
+  #legend i { flex: none; width: 11px; height: 11px; border-radius: 2px; transform: translateY(1px); }
+  #controls { position: fixed; left: 28px; bottom: 24px; font-size: 12.5px; color: #8c96aa; }
+  #controls input { vertical-align: middle; width: 180px; }
+  #controls button { background: #141a26; color: #e8ecf4; border: 1px solid #2b3447; border-radius: 4px;
+    padding: 4px 10px; cursor: pointer; font-size: 12.5px; }
+  #note { position: fixed; right: 28px; bottom: 24px; width: 300px; font-size: 12px; color: #6f7a8f; line-height: 1.55; }
+  #cap { position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%); max-width: 72vw; text-align: center;
+    font-size: 22px; font-weight: 600; letter-spacing: .4px; color: #f4f6fb; pointer-events: none;
+    text-shadow: 0 2px 14px rgba(0,0,0,.9); }
+  #vig { position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 46%, rgba(0,0,0,0) 46%, rgba(2,3,6,.72) 100%); }
+  body.capture #controls, body.capture #note, body.capture #legend { display: none; }
+</style>
+</head>
+<body>
+<div id="scrim"></div>
+<div id="vig"></div>
+<div id="hud">
+  <h1>DeepSeek-V3：一个 token 如何穿过 61 层</h1>
+  <p class="sub">671B 参数，每个 token 只激活 37B</p>
+  <div class="stage" id="stage"></div>
+  <div class="row">层 <b id="layer"></b></div>
+  <div class="row">注意力：读取前文 KV 缓存（16384 → 512 压缩） <b id="attn"></b></div>
+  <div class="row">路由：8 组里选 4 组 <span class="chips" id="groups"></span></div>
+  <div class="row">再在每组 32 个专家里选 2 个 <b id="experts"></b></div>
+  <div class="row">共享专家：每层 1 个，恒定参与 <b id="shared"></b></div>
+</div>
+<div id="legend">
+  <div><i style="background:#ff8020"></i><span>被激活的路由专家（每层 top-8 / 256）</span></div>
+  <div><i style="background:#b06a22"></i><span>被选中的专家组（8 组里选 4）</span></div>
+  <div><i style="background:#2a3a57"></i><span>未激活的专家（256 个里的大多数）</span></div>
+  <div><i style="background:#22c9a0"></i><span>共享专家（每层 1 个）</span></div>
+  <div><i style="background:#8fd4ff"></i><span>残差流：token 上行的主干</span></div>
+  <div><i style="background:#8566f2"></i><span>前 3 层的稠密 FFN（全部单元都算）</span></div>
+  <div><i style="background:#f2c542"></i><span>词嵌入（底）/ 输出头（顶）</span></div>
+</div>
+<div id="controls">
+  <button id="toggle">暂停</button>
+  <input id="speed" type="range" min="0.15" max="3" step="0.05" value="0.8">
+  <span id="speedv">0.80 层/秒</span>
+</div>
+<div id="note">默认是 44 秒的运镜成片。加 <b>?free</b> 可以自己拖动旋转、滚轮缩放。环上 8 段弧 = 8 个专家组，每段 32 个槽位 = 32 个专家；段与段之间的缺口就是组的边界。</div>
+<div id="cap"></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.has('capture')) document.body.classList.add('capture');
+  // The overlay is authored for a 720 px tall frame; scale it with the viewport so 1080p renders identically.
+  const s = window.innerHeight / 720;
+  for (const id of ['hud', 'legend', 'controls', 'note', 'cap', 'scrim']) {
+    const e = document.getElementById(id);
+    if (e) e.style.zoom = s;
+  }
+</script>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }
+</script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

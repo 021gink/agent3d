@@ -1,0 +1,10 @@
+{
+  "node_modules": "/home/bob/.cache/agent3d/web/node_modules",
+  "dir": "/mnt/f/\u7d20\u6750\u5e93/agent3d/examples/deepseek/web",
+  "out_dir": "/mnt/f/\u7d20\u6750\u5e93/agent3d/examples/deepseek/out3/frames1080",
+  "width": 1920,
+  "height": 1080,
+  "fps": 24,
+  "t0": 0,
+  "t1": 44
+}

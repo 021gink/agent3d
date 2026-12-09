@@ -1,6 +1,7 @@
 # Generated assets and example outputs are not part of the library
-/examples/
 out/
+examples/**/out*/
+examples/**/exp/
 
 # Python
 __pycache__/

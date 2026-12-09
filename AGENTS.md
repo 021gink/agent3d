@@ -22,4 +22,5 @@ to expose fewer tools.
 - Blender-side code lives in `agent3d/bpy_scripts/a3d_bpy.py` and receives fully resolved data (materials, rigs) as JSON; it must not import `agent3d`.
 - Look-dev vocabulary (materials, palettes, rigs) lives in `agent3d/looks.py` and is shared by Blender and three.js. Add names there, not in the renderers.
 - three.js assets: `agent3d/web_assets/` (viewer.js targets three r170; keep the `window.__a3d` API stable - render.web depends on it).
-- Verify: `~/.cache/agent3d/venv/bin/python tests/selftest.py --quick`.
+- Verify: `~/.cache/agent3d/venv/bin/python tests/selftest.py --quick`. Add `--core-only` to skip every case that needs an
+  optional dependency (forma, Blender, torch, OSMesa, FAL_KEY); those cases report SKIP, not FAIL.

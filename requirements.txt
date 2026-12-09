@@ -20,6 +20,5 @@ pyglet==1.4.0b1
 PyOpenGL==3.1.9
 onnxruntime==1.32.0
 rembg==2.0.89
-jsonschema==4.26.0
 # PicoGK kernel (LEAP 71) via the community PicoPie binding; manylinux wheel bundles the native runtime + OpenVDB.
 picopie==0.7.0

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geneva drive N=5 — swept-relief locking disc</title>
+<script type="importmap">
+{"imports": {"three": "./three/build/three.module.js", "three/addons/": "./three/examples/jsm/"}}
+</script>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f25; --line:#2c313a; --ink:#e6e9ee; --muted:#8b93a1;
+          --drive:#e0a33a; --lock:#4a9eff; --bad:#e5534b; --ok:#3fb950; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:13px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; overflow:hidden; }
+  /* The row must be definite: with an implicit `auto` row, `height:100%` on the canvas resolves
+     against the canvas's own height attribute, so resize() (which writes clientHeight back into
+     that attribute) can only ratchet the canvas upward and never shrink it again. */
+  #wrap { display:grid; grid-template-columns: 1fr 400px; grid-template-rows: minmax(0, 1fr); height:100vh; }
+  #a3d-canvas { display:block; width:100%; height:100%; min-height:0; touch-action:none; }
+  aside { background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:14px 16px 24px; }
+  h1 { font-size:15px; margin:0 0 2px; font-weight:650; }
+  .sub { color:var(--muted); margin:0 0 12px; font-size:12px; }
+  .row { display:flex; gap:8px; align-items:center; margin:8px 0; flex-wrap:wrap; }
+  button { font:inherit; font-size:12px; padding:5px 10px; border-radius:6px; border:1px solid var(--line);
+    background:transparent; color:var(--ink); cursor:pointer; }
+  button[aria-pressed="true"] { background:var(--ink); color:#14161a; border-color:var(--ink); }
+  button:focus-visible, input:focus-visible { outline:2px solid #4a9eff; outline-offset:2px; }
+  input[type=range] { flex:1; min-width:120px; accent-color:var(--drive); }
+  .kv { display:grid; grid-template-columns: auto 1fr; gap:2px 12px; font-variant-numeric:tabular-nums; }
+  .kv dt { color:var(--muted); }
+  .kv dd { margin:0; text-align:right; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted);
+       margin:18px 0 6px; font-weight:600; }
+  canvas.plot { width:100%; height:118px; display:block; background:#171a1f;
+    border:1px solid var(--line); border-radius:6px; }
+  .cap { color:var(--muted); font-size:11px; margin:4px 0 0; }
+  .sw { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  #err { color:var(--bad); white-space:pre-wrap; font-size:12px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <main><canvas id="a3d-canvas" aria-label="Animated Geneva drive. Drag to orbit, scroll to zoom."></canvas></main>
+  <aside>
+    <h1>Geneva drive, N = 5</h1>
+    <p class="sub">Locking-disc relief computed by swept-volume subtraction, then proved collision
+      free by exact booleans over 720 crank phases.</p>
+
+    <div class="row">
+      <button id="play" aria-pressed="true">Pause</button>
+      <label style="color:var(--muted)">speed <input id="speed" type="range" min="0.1" max="4" step="0.1" value="1" style="width:90px"></label>
+      <button id="view-p" aria-pressed="true">Perspective</button>
+      <button id="view-t" aria-pressed="false">Top</button>
+    </div>
+    <div class="row">
+      <input id="phase" type="range" min="-180" max="180" step="0.05" value="0" aria-label="Crank phase in degrees">
+    </div>
+    <div class="row">
+      <button id="ov-relief" aria-pressed="true">Swept relief</button>
+      <button id="ov-wheel" aria-pressed="false">Wheel outline</button>
+      <button id="ov-arc" aria-pressed="true">Locking arc</button>
+    </div>
+
+    <dl class="kv">
+      <dt>crank φ</dt><dd id="r-phi">0.00°</dd>
+      <dt>wheel δ</dt><dd id="r-delta">0.00°</dd>
+      <dt>regime</dt><dd id="r-regime">—</dd>
+      <dt>pin/slot gap</dt><dd id="r-pin">—</dd>
+      <dt>locking gap</dt><dd id="r-lock">—</dd>
+      <dt>interference</dt><dd id="r-inter">—</dd>
+      <dt>dwell play</dt><dd id="r-play">—</dd>
+    </dl>
+    <p class="cap" id="law-check">law check: —</p>
+
+    <h2>Wheel angle δ(φ)</h2>
+    <canvas class="plot" id="p-law" width="736" height="236"></canvas>
+    <p class="cap">Engagement window shaded (|φ| &lt; β). Outside it the wheel is stationary.</p>
+
+    <h2>Clearance and interference</h2>
+    <canvas class="plot" id="p-gap" width="736" height="236"></canvas>
+    <p class="cap">Exact 2D profile distance. <span class="sw" style="background:#3fb950"></span>pin/slot
+      (fit 0.15 mm), <span class="sw" style="background:#4a9eff"></span>locking disc
+      (fit 0.10 mm). Interference area is zero at every sampled phase.</p>
+
+    <h2>Dwell play</h2>
+    <canvas class="plot" id="p-play" width="736" height="236"></canvas>
+    <p class="cap">How far the wheel can turn before the locking arc lands on the disc.
+      This is what the running clearance costs.</p>
+
+    <h2>3D verification</h2>
+    <dl class="kv" id="verify"></dl>
+    <p id="err"></p>
+  </aside>
+</div>
+<script src="./geneva_data.js"></script>
+<script src="./verify.js"></script>
+<script type="module" src="./geneva_scene.js"></script>
+</body>
+</html>
