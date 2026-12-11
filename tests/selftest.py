@@ -11,7 +11,8 @@ exists and is non-empty, plus case-specific assertions (watertight, volume, dete
 ffmpeg, pycolmap), so the suite is runnable on a bare core install.
 Cases whose dependencies are missing are reported SKIP, not FAIL. A case that consumes an artifact produced by
 another case re-runs that producer on demand, so --only works on an empty output directory.
-The suite FAILS if any registered tool has no case. Writes <out>/selftest_report.json.
+The suite FAILS if any registered tool has no case. After the cases it runs tests/repo_checks.py (shell scripts,
+launchers, examples, docs); a failed check fails the suite like a failed case. Writes <out>/selftest_report.json.
 """
 from __future__ import annotations
 
@@ -503,6 +504,10 @@ def main():
     ap.add_argument("--only", default="", help="run only case ids containing this substring (prerequisites are rebuilt)")
     ap.add_argument("--out", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "a3d_selftest"))
     a = ap.parse_args()
+    if not os.access(A3D, os.X_OK):  # every case would die with PermissionError; say what happened instead
+        print(f"{A3D} is not executable. Archives and some editors drop the bit: chmod +x bin/a3d bin/a3d-mcp",
+              file=sys.stderr)
+        return 2
     a.out = os.path.abspath(a.out)  # the CLI processes below do not run in this process's working directory
     os.makedirs(a.out, exist_ok=True)
     make_assets(a.out)
@@ -577,9 +582,15 @@ def main():
     if uncovered and not a.only:
         print(f"FAIL coverage: tools without a selftest case: {uncovered}")
         fails += 1
+    repo = {}
+    if not a.only:  # launchers, shell scripts, examples, docs: what no tool case can see
+        import repo_checks
+
+        repo = repo_checks.run_all()
+        fails += repo_checks.report(repo)
     summary = {"passed": sum(r["status"] == "PASS" for r in report), "failed": fails, "skipped": skipped,
                "cases": len(report), "quick": a.quick, "core_only": a.core_only, "uncovered_tools": uncovered,
-               "determinism": det, "results": report}
+               "determinism": det, "repo_checks": repo, "results": report}
     with open(os.path.join(a.out, "selftest_report.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(f"\n{summary['passed']}/{len(report)} cases passed, {fails} failure(s), {skipped} skipped. "

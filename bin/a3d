@@ -13,5 +13,6 @@ export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-osmesa}"
 [[ -f "$A3D_HOME/env.sh" ]] && . "$A3D_HOME/env.sh"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONHASHSEED=0
-export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$(nproc)}"
+# nproc is GNU coreutils; macOS has sysctl instead. Without a fallback the variable is exported empty.
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)}"
 exec "$PY" -m agent3d "$@"

@@ -45,11 +45,19 @@ say() { echo "[setup] $*" >&2; }
 SYS_PKGS_RPM="mesa-libGL mesa-libEGL mesa-libOSMesa mesa-libGLU libX11 libXi libXrender libXxf86vm libXfixes libXext libxkbcommon libSM libICE libgomp"
 SYS_PKGS_DEB="libgl1 libegl1 libosmesa6 libglu1-mesa libx11-6 libxi6 libxrender1 libxxf86vm1 libxfixes3 libxext6 libxkbcommon0 libsm6 libice6 libgomp1"
 # PyOpenGL dlopens all three; a missing libGLU surfaces later as an opaque ImportError, so probe them all up front.
+# The listing is captured once and matched in-process. Piping it into `grep -q` is wrong under pipefail: grep exits
+# at the first match, a long listing then kills ldconfig with SIGPIPE, and the pipeline's non-zero status reads as
+# "library missing" for a library that is installed.
 NEED_LIBS=()
 if command -v ldconfig >/dev/null; then
+  LIBS_ALL="$(ldconfig -p 2>/dev/null || true)"
+  [[ -n "$LIBS_ALL" ]] || say "note: 'ldconfig -p' printed nothing; treating libGL / libGLU / libOSMesa as missing"
   for lib in libGL libGLU libOSMesa; do
-    ldconfig -p 2>/dev/null | grep -qE "(^|[[:space:]])${lib}\.so" || NEED_LIBS+=("$lib")
+    lib_re="(^|[[:space:]])${lib}\.so"
+    [[ $LIBS_ALL =~ $lib_re ]] || NEED_LIBS+=("$lib")
   done
+else
+  say "note: no ldconfig on PATH; system GL libraries are not probed (render.* needs libGL, libGLU and libOSMesa)"
 fi
 if [[ ${#NEED_LIBS[@]} -gt 0 ]]; then
   PKG_MGR=""
@@ -153,8 +161,10 @@ if [[ $FORMA_OK == 0 ]]; then
     elif ! tar -xzf "$TMPF/forma.tgz" -C "$TMPF"; then
       say "ERROR: could not unpack forma archive"
     else
-      BIN="$(find "$TMPF" -type f -name forma -perm -u+x 2>/dev/null | head -1)"
-      [[ -z "$BIN" ]] && BIN="$(find "$TMPF" -type f -perm -u+x 2>/dev/null | head -1)"
+      # -print -quit, not `| head -1`: head exits after one line, and under pipefail a find killed by SIGPIPE
+      # fails the assignment, which `set -e` turns into a silent abort of the whole script.
+      BIN="$(find "$TMPF" -type f -name forma -perm -u+x -print -quit 2>/dev/null)"
+      [[ -z "$BIN" ]] && BIN="$(find "$TMPF" -type f -perm -u+x -print -quit 2>/dev/null)"
       if [[ -z "$BIN" ]]; then
         say "ERROR: no executable inside the forma archive"
       else
@@ -216,15 +226,20 @@ if [[ $WITH_WEB == 1 ]]; then
     say "installing Playwright Chromium"
     ( cd "$WEB" && npx --yes playwright install chromium >/dev/null ) || say "WARN: chromium download failed"
     HS="$(ls -d "$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | tail -1 || true)"
-    if [[ -n "$HS" ]] && ldd "$HS" 2>/dev/null | grep -q "not found"; then
-      MISSING="$(ldd "$HS" | awk '/not found/{print $1}' | tr '\n' ' ')"
+    # Shared objects the headless shell cannot resolve, space separated. ldd's output is captured, not piped into
+    # `grep -q`, for the same pipefail / SIGPIPE reason as the ldconfig probe in step 1.
+    hs_missing_libs() { awk '/not found/{print $1}' <<<"$(ldd "$HS" 2>/dev/null || true)" | tr '\n' ' '; }
+    MISSING=""
+    [[ -z "$HS" ]] || MISSING="$(hs_missing_libs)"
+    if [[ -n "$MISSING" ]]; then
       if sudo -n true 2>/dev/null && command -v apt-get >/dev/null; then
         ( cd "$WEB" && sudo -n npx --yes playwright install-deps chromium >/dev/null 2>&1 ) || true
       elif sudo -n true 2>/dev/null && command -v dnf >/dev/null; then
         sudo -n dnf install -y -q nspr nss nss-util atk at-spi2-atk at-spi2-core dbus-libs libXcomposite libXdamage \
           libXrandr alsa-lib mesa-libgbm libdrm cups-libs pango cairo >/dev/null 2>&1 || true
       fi
-      ldd "$HS" 2>/dev/null | grep -q "not found" && say "WARN: Chromium still misses libs: $MISSING (render.web unavailable)"
+      MISSING="$(hs_missing_libs)"  # re-probe: report what is still missing, not what was missing before the install
+      [[ -z "$MISSING" ]] || say "WARN: Chromium still misses libs: $MISSING(render.web unavailable)"
     fi
   fi
 fi

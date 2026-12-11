@@ -12,14 +12,29 @@ bash setup.sh --with-live --with-tripo --with-blender --with-web   # ~2 min, ~4 
 ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --out /tmp/a3d_runs/full
 ```
 
-Expected on this commit, core-only, no Blender / web / tripo key: **62 passed, 0 failed, 45 skipped**.
-Anything that needs `lxml`, `pycollada`, Blender, three-live or a Tripo key is skipped by design
+Expected on this commit (Amazon Linux 2023, 2 vCPU, Python 3.11.17, Blender 4.2.23, no torch):
+
+| run | cases | passed | failed | skipped | time |
+|---|---|---|---|---|---|
+| `--quick --core-only` | 107 | **64** | **0** | **43** | ~1.5 min |
+| `--quick` | 107 | **106** | **0** | **1** (`relief`: torch) | ~2.5 min |
+
+Both runs end with `PASS determinism ...` and one `PASS repo:<check>` line per repository check. The
+62 / 45 recorded for cp01 came from a venv built before `lxml` and `pycollada` were added to
+`requirements.txt`; a venv made by `setup.sh` runs `inspect_3mf` and `inspect_dae`. Anything that needs
+Blender, three-live, tripo-cli, forma, OSMesa, web or torch is skipped by design when it is missing
 (`NEEDS` in `tests/selftest.py`). A failure here is a regression; do not proceed until it is green.
 
 Rules for the next checkpoint:
 
 - Every fix needs a `tests/selftest.py` case that fails on the previous commit. New cases go in `NEEDS`
-  when they need an optional dependency.
+  when they need an optional dependency. A fix that no tool call can observe (shell scripts, launchers,
+  examples, docs) gets a check in `tests/repo_checks.py` instead; the selftest runs those after the cases
+  and a failed check fails the suite.
+- After editing `bin/a3d`, `bin/a3d-mcp` or `integrations/install.sh`, run `git diff --summary`: some
+  editors and every `zipfile.extractall` rewrite files without the executable bit (it happened during
+  cp02 and was caught by that command). `tests/selftest.py` now refuses to start when `bin/a3d` is not
+  executable and says so.
 - Do not change bytes of existing outputs (colour, geometry, JSON schema) without a line in
   `PROGRESS.md` and a note here: downstream assets are hash-checked.
 - Keep diffs small and reversible; one checkpoint per group, each committed on its own.
@@ -47,6 +62,23 @@ Rules for the next checkpoint:
 Note: B12 changes the colour bytes of `look.apply` output on the trimesh backend. This is intended
 (both backends now agree) but is a visible change for anything that cached old assets.
 
+## Fixed in cp02 - setup / bin portability
+
+| id | fix | where | verified by |
+|---|---|---|---|
+| B4 | `ldconfig -p` and `ldd` output is captured once and matched in-process instead of being piped into `grep -q`; a note is printed when `ldconfig` is absent or prints nothing; the Chromium warning lists what is still missing after the install attempt, not what was missing before it | `setup.sh` (step 1 and `--with-web`) | `repo:shell_pipelines`; a real `setup.sh --with-web` run; the edited probe block run against a 300k-line fake listing |
+| B4b | `find ... \| head -1` replaced by `find ... -print -quit` (same hazard, found by the new check: under `set -e` a `find` killed by SIGPIPE fails the assignment and aborts the script without a message) | `setup.sh` (forma unpack) | `repo:shell_pipelines`; forced forma re-install, identical binary hash |
+| B18 | CPU count falls back from `nproc` to `sysctl -n hw.ncpu` to `1`; an inherited empty value is replaced too | `bin/a3d`, `bin/a3d-mcp` | `repo:launcher_cpu_count` |
+
+Measured before the fix, because two of the original descriptions were off:
+
+- B4 is deterministic, not a race, once the listing is longer than the pipe buffer: with `libGL` on the
+  first of 300 001 lines the old line 51 reported `libGL` missing five times out of five.
+- B18 did **not** abort. A failed command substitution inside `export VAR="$(...)"` does not trip
+  `set -e`, so on a machine without `nproc` both launchers kept working, printed
+  `nproc: command not found` on stderr at every call and exported `OMP_NUM_THREADS` as an empty string.
+  The check asserts the exported value through a stand-in interpreter (`A3D_PYTHON`), not an exit code.
+
 ## Checkpoints seen so far
 
 - `agent3d-ckpt-20261211-111330-cp01-baseline.zip`,
@@ -57,19 +89,6 @@ Note: B12 changes the colour bytes of `look.apply` output on the trimesh backend
   archive on top of the repository; start from `25c7c45` and re-`chmod +x bin/a3d bin/a3d-mcp` if needed.
 
 ## Remaining work
-
-### cp02 - setup / bin portability
-
-- **B4** `setup.sh` line 51 (`ldconfig -p 2>/dev/null | grep -qE ...`), lines 219 and 227
-  (`ldd "$HS" 2>/dev/null | grep -q "not found"`), line 220 (`ldd "$HS" | awk ...`), all under
-  `set -euo pipefail` on line 13. When the producer's output exceeds the pipe buffer, `grep -q` exits early,
-  SIGPIPE kills the producer and the pipeline is reported as a missing library (line 51) or the warning
-  branch is skipped (219/227). Capture the listing into a variable first
-  (`LIBS_ALL="$(ldconfig -p 2>/dev/null || true)"`, then match with `[[ $LIBS_ALL == *"$lib.so"* ]]`), and do
-  the same for `ldd`. Add a note in the setup output when the fallback path is used.
-- **B18** `bin/a3d` and `bin/a3d-mcp`, both line 16:
-  `export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$(nproc)}"`. `nproc` does not exist on macOS, and `set -e`
-  makes the script abort there. Use `$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)`.
 
 ### cp03 - examples and leftovers
 
