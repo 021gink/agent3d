@@ -1,6 +1,6 @@
 # Changelog
 
-Changes that alter output bytes, results or the agent-facing interface. Internal fixes are in `AUDIT_TASKS.md`.
+Changes that alter output bytes, results or the agent-facing interface.
 
 ## Unreleased
 

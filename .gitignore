@@ -5,8 +5,6 @@ examples/**/exp/
 # Default --scripts of examples/deepseek/build.py and the probe folders of examples/deepseek/web/_args*.json
 examples/deepseek/scripts/
 examples/deepseek/web/_probe*/
-# checkpoint.py output
-.checkpoints/
 # integrations/install.sh --skills writes the Cursor rule into the checkout it is run from
 .cursor/
 
