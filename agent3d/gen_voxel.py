@@ -18,7 +18,7 @@ import math
 
 import numpy as np
 
-from .core import P, ToolError, available_ram_mb, log, require, tool
+from .core import P, ToolError, available_ram_mb, check_workspace, log, require, tool
 from . import meshio
 
 MAX_NODES = 256
@@ -241,6 +241,7 @@ def _mesh_leaf(node):
     path = node.get("path")
     if not path:
         raise ToolError("BAD_ARGS", "mesh node needs 'path'")
+    check_workspace(path, "mesh node 'path'")  # a path inside the tree bypasses the typed-parameter check
     if not os.path.isfile(path):
         raise ToolError("INPUT_NOT_FOUND", f"mesh not found: {path}")
     t = meshio.load_mesh(path)

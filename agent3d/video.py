@@ -110,8 +110,9 @@ def frames(input, out_dir, count, oversample, max_size):
               P("max_features", "int", 4096, min=500, max=16000)])
 def sfm(input, out_dir, matcher, max_image_size, single_camera, frames, max_features):
     pycolmap = require("pycolmap")
-    from .core import run as _run
+    from .core import check_workspace, run as _run
 
+    check_workspace(input, "param 'input'")  # typed "str" because it may be a directory or a file
     if os.path.isdir(input):
         img_dir = input
         is_video = False

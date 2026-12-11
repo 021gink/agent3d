@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-from .core import P, ToolError, tool
+from .core import P, ToolError, check_workspace, tool
 from . import meshio, shapes
 
 MAX_INSTANCES = 5000
@@ -51,6 +51,7 @@ def _source_parts(src: dict, seed: int, base_dir: str):
     if kind == "file":
         p = args.get("path", "")
         p = p if os.path.isabs(p) else os.path.join(base_dir, p)
+        check_workspace(p, "scene file source")  # a path inside the spec bypasses the typed-parameter check
         if not os.path.isfile(p):
             raise ToolError("INPUT_NOT_FOUND", f"scene file source not found: {p}")
         return [(meshio.load_mesh(p), "__keep__")]

@@ -1,0 +1,37 @@
+{
+  "schema": "agent3d.bundle/1",
+  "name": "release",
+  "created_utc": "2026-12-11T08:56:24Z",
+  "agent3d": "0.4.0",
+  "preset": "xr",
+  "forced": false,
+  "files": [
+    {
+      "path": "gear.usdz",
+      "bytes": 64245,
+      "sha256": "935a5aefc4e1d497189f9265ae587d85259b03b30b2c5000170e342b2ad81115"
+    },
+    {
+      "path": "gear_xr.glb",
+      "bytes": 37316,
+      "sha256": "445100f3dd95379bdbbab41e30fcd93c5c1e2c4c11619d39d523d859f2915de3"
+    }
+  ],
+  "gates": {
+    "gear_xr.glb": {
+      "passed": true,
+      "errors": [],
+      "checks": {
+        "structure": true,
+        "geometry": true,
+        "scale": true,
+        "triangles": true,
+        "textures": true,
+        "self_contained": true,
+        "extensions": true,
+        "traits": true,
+        "file_size": true
+      }
+    }
+  }
+}

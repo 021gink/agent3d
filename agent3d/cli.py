@@ -9,11 +9,12 @@ import json
 import os
 import sys
 
-from .core import EXIT_CODES, LEVELS, VERSION, ToolError, get_tool, list_tools, run
+from .core import EXIT_CODES, LEVELS, VERSION, ToolError, check_workspace, get_tool, list_tools, run
 
 USAGE = """agent3d {v}
 usage:
-  a3d list [--level stable|usable|experimental|unavailable] [--category gen|post|look|render|qa|web|pipe|blender|img|video|ext|sys]
+  a3d list [--level stable|usable|experimental|unavailable]
+           [--category gen|post|look|render|qa|xr|live|web|ship|pipe|blender|img|video|tripo|ext|sys]
   a3d describe <tool>
   a3d <tool> --param value [--flag] ...
   a3d <tool> --args-json '{{"param": value}}'      (or --args-json @file.json)
@@ -54,6 +55,7 @@ def parse_args(tool_name: str, argv: list[str]) -> dict:
             val = inline if inline else (argv[i + 1] if i + 1 < len(argv) else "")
             i += 1 if inline else 2
             if val.startswith("@"):
+                check_workspace(val[1:], "--args-json")
                 try:
                     with open(val[1:], encoding="utf-8") as f:
                         val = f.read()

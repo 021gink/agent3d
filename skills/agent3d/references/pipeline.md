@@ -20,8 +20,20 @@
 | render | `render.studio` | Cycles hero still / turntable | 10 s - min |
 | ship | `web.package` | static three.js viewer folder | < 1 s |
 | ship | `post.convert` | FBX / USD / OBJ / STL / blend | s |
+| shape | `tripo.plan` / `tripo.generate` / `tripo.task` | cloud text/image -> 3D (credits; plan is free), resume by journal | plan < 1 s, generate 1-5 min |
+| xr | `xr.traits` | grab / anchor / billboard / explode / lod ... into `extras.xr` (JSON chunk only) | < 1 s |
+| check | `xr.check` | XR readiness: scale + unit guess, floor contact, budgets, self-contained, trait keys | < 1 s |
+| check | `live.validate` | three-live TLxxx diagnostics for Three.js scene scripts | ~1 s |
+| render | `live.render` | three-live quad sheet / GIF turntable / reference diff | 1-5 s |
+| check | `live.sim` | deterministic interaction run, `expect_events` assertions | ~1 s |
+| ship | `live.compile`, `xr.usdz` | scene script -> GLB/USDZ; GLB -> USDZ (gated) | ~1 s |
+| ship | `ship.check` | single delivery verdict for web / mobile / xr | < 1 s |
+| ship | `ship.bundle`, `ship.verify` | release folder + `manifest.json` (SHA-256), integrity check | < 1 s |
 | escape | `blender.script` | any bpy code headless | - |
 | orchestrate | `pipe.run` | multi-step recipes, `preset=hero_asset` | sum of steps |
+
+`pipe.run` can gate a recipe on XR or delivery: put `{"tool": "xr.check", "args": {"input": "...", "fail": true}}` or
+`{"tool": "ship.check", "args": {"input": "...", "preset": "xr", "fail": true}}` before the export step.
 
 ## Render quality knobs (render.studio)
 

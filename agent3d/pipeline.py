@@ -119,8 +119,8 @@ def pipe_run(steps, preset, input, palette, rig, workdir, continue_on_error):
                     continue
                 if p.type in PATH_TYPES:
                     args[p.name] = os.path.join(wd, v)
-                elif p.type == "path_in" and not os.path.exists(v) and os.path.exists(os.path.join(wd, v)):
-                    args[p.name] = os.path.join(wd, v)  # a plain relative name of an earlier step's output
+                elif p.type in ("path_in", "dir_in") and not os.path.exists(v) and os.path.exists(os.path.join(wd, v)):
+                    args[p.name] = os.path.join(wd, v)  # a plain relative name of an earlier step's output (file or dir)
             res = run(name, **args)
         results[sid] = res
         prev = res

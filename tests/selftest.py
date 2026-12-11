@@ -33,8 +33,16 @@ from agent3d.core import EXIT_CODES as EXIT  # noqa: E402  (single source of tru
 
 # Dependencies probed through sys.doctor (stats.modules / stats.capabilities). Everything not listed in OPTIONAL
 # ships with the core requirements.txt.
-OPTIONAL = {"forma", "blender", "torch", "transformers", "triposr_weights", "osmesa", "ffmpeg", "pycolmap", "web"}
+OPTIONAL = {"forma", "blender", "torch", "transformers", "triposr_weights", "osmesa", "ffmpeg", "pycolmap", "web",
+            "three_live", "tripo"}
+LIVE_CASES = ("live_validate", "live_validate_strict", "live_validate_syntax", "live_compile_glb", "live_compile_usdz",
+              "live_compile_glb_to_glb", "live_render", "live_sim", "live_sim_expect_fail", "xr_usdz", "xr_usdz_gate",
+              "xr_live_roundtrip")
+TRIPO_CASES = ("tripo_plan", "tripo_balance", "tripo_generate", "tripo_generate_reuse_out", "tripo_guard", "tripo_nowait",
+               "tripo_resume", "tripo_failed", "tripo_broke", "tripo_bad_task")
 NEEDS = {
+    **{c: ("three_live",) for c in LIVE_CASES},
+    **{c: ("tripo",) for c in TRIPO_CASES},
     "look_blender": ("blender",), "studio": ("blender",), "studio_turntable_gif": ("blender",), "blender_script": ("blender",),
     "web_render": ("web",),
     "forma_flange": ("forma",), "forma_flange_repeat": ("forma",), "forma_step": ("forma",),
@@ -49,6 +57,21 @@ NEEDS = {
 # Which arg names name an output vs an input file; used to rebuild missing prerequisites for --only.
 OUT_KEYS = ("out", "render", "draw", "out_dir")
 IN_KEYS = ("input", "script_file", "allow_import_dir")
+
+
+TL_SCENE = """\
+const steel = new THREE.MeshStandardMaterial({ color: 0x9aa4b1, metalness: 0.9, roughness: 0.3 });
+const gear = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({ teeth: 24, module: 0.004, faceWidth: 0.012, bore: 0.008 }), steel);
+gear.name = 'gear';
+gear.position.set(0, 0.006, 0);
+gear.userData.xr = { grab: '1-hand', dimensions: true, explode: { direction: [0, 1, 0], distance: 0.1 } };
+gear.userData.interactivity = { onSelect: [{ action: 'toggleTransform', property: 'rotation', from: [0,0,0,1], to: [0,0.7071,0,0.7071], duration: 0.5 }] };
+scene.add(gear);
+const base = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.01, 0.2), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+base.name = 'base';
+base.position.set(0, -0.005, 0);
+scene.add(base);
+"""
 
 
 def a3d(tool, args: dict, timeout=900):
@@ -130,6 +153,20 @@ def make_assets(d):
     screw = trimesh.creation.cylinder(radius=0.03, height=0.1)
     screw.apply_translation((0.3, 0.8, 0))
     trimesh.Scene({"base": base, "lid": lid, "screw": screw}).export(os.path.join(d, "qa_float.glb"))
+
+    # three-live fixtures: a grabbable/selectable gear on a base, a syntax error, an unknown userData.xr key.
+    with open(os.path.join(d, "tl_scene.js"), "w") as f:
+        f.write(TL_SCENE)
+    with open(os.path.join(d, "tl_bad.js"), "w") as f:
+        f.write("const m = new THREE.Mesh(new THREE.BoxGeometry(1,1,1)\nscene.add(m);\n")
+    with open(os.path.join(d, "tl_typo.js"), "w") as f:
+        f.write("const m = new THREE.Mesh(new THREE.BoxGeometry(0.1,0.1,0.1), new THREE.MeshStandardMaterial());\n"
+                "m.name = 'cube';\nm.position.y = 0.05;\nm.userData.xr = { grabb: true };\nscene.add(m);\n")
+    # Tripo journals refuse reuse and bundles reject foreign files; start every run from clean directories.
+    import shutil
+
+    for sub in ("tripo_gen", "tripo_nowait", "tripo_fail", "tripo_broke", "tripo_guard", "bundle", "bundle_gate", "bundle_bad"):
+        shutil.rmtree(os.path.join(d, sub), ignore_errors=True)
 
     with open(os.path.join(d, "twist.py"), "w") as f:
         f.write("for o in A3D_OBJECTS:\n    m = o.modifiers.new('tw', 'SIMPLE_DEFORM')\n    m.deform_method = 'TWIST'\n"
@@ -269,6 +306,69 @@ def cases(o, quick):
     add("ext_unavailable", "ext.image_to_3d", {"input": j("star.png"), "out": j("x.glb")}, "EXTERNAL_UNAVAILABLE", None)
     add("triposr", "img.triposr", {"input": j("star.png"), "out": j("triposr.glb"), "resolution": 128}, None, None, slow=True)
     add("sfm", "video.sfm", {"input": j("turntable.mp4"), "out_dir": j("sfm"), "frames": 36}, None, None, slow=True)
+    # ---------------- XR traits / readiness (core) and three-live
+    add("xr_traits", "xr.traits", {"input": j("gear.glb"), "out": j("gear_xr.glb"),
+                                   "traits": {"*": {"grab": "1-hand", "dimensions": True}}}, None,
+        lambda r: assert_(all(set(v) >= {"grab", "dimensions"} for v in r["stats"]["xr_traits"].values()), "traits on mesh nodes"))
+    add("xr_traits_unknown", "xr.traits", {"input": j("gear.glb"), "out": j("x.glb"), "traits": {"*": {"billbord": True}}},
+        "BAD_ARGS", None)
+    add("xr_traits_no_node", "xr.traits", {"input": j("gear.glb"), "out": j("x.glb"), "traits": {"nope": {"grab": True}}},
+        "BAD_ARGS", None)
+    add("xr_check", "xr.check", {"input": j("gear_xr.glb")}, None,
+        lambda r: assert_(r["stats"]["checks"]["structure"] and r["stats"]["checks"]["self_contained"], f"{r['stats']['errors']}"))
+    add("xr_check_gate", "xr.check", {"input": j("gear_xr.glb"), "tri_budget": 10, "fail": "true"}, "INPUT_INVALID", None)
+    add("live_validate", "live.validate", {"input": j("tl_scene.js")}, None,
+        lambda r: assert_(r["stats"]["valid"] and r["stats"]["counts"]["error"] == 0, "scene validates"))
+    add("live_validate_strict", "live.validate", {"input": j("tl_typo.js"), "fail_on": "warning"}, "INPUT_INVALID", None)
+    add("live_validate_syntax", "live.validate", {"input": j("tl_bad.js")}, "INPUT_INVALID", None)
+    add("live_compile_glb", "live.compile", {"input": j("tl_scene.js"), "out": j("tl_scene.glb")}, None,
+        lambda r: assert_("gear" in r["stats"]["xr_traits"], "userData.xr reaches extras.xr"))
+    add("live_compile_usdz", "live.compile", {"input": j("tl_scene.js"), "out": j("tl_scene.usdz")}, None,
+        lambda r: assert_(r["stats"]["root_is_usd"] and not r["stats"]["compressed_entries"], "valid USDZ package"))
+    add("live_compile_glb_to_glb", "live.compile", {"input": j("gear.glb"), "out": j("x.glb")}, "BAD_ARGS", None)
+    add("live_render", "live.render", {"input": j("tl_scene.js"), "out": j("tl_sheet.png"), "grid": "true"}, None,
+        lambda r: assert_(r["stats"]["size"] and r["stats"]["size"][0] >= 512, "sheet rendered"))
+    add("live_sim", "live.sim", {"input": j("tl_scene.js"), "duration": 1.0, "actions": [{"at": 0.2, "type": "select", "target": "gear"}],
+                                 "snapshot_frames": "0,30,60", "out_strip": j("tl_strip.png"), "expect_events": ["select:gear"]}, None, None)
+    add("live_sim_expect_fail", "live.sim", {"input": j("tl_scene.js"), "duration": 0.5, "expect_events": ["select:gear"]},
+        "INPUT_INVALID", None)
+    add("xr_live_roundtrip", "live.sim", {"input": j("gear_xr.glb"), "duration": 0.5}, None,
+        lambda r: assert_(any(e.startswith("xrTrait:grab:") for e in r["stats"]["triggered_events"]),
+                          f"three-live reads traits written by xr.traits: {r['stats']['triggered_events']}"))
+    add("xr_usdz", "xr.usdz", {"input": j("gear_xr.glb"), "out": j("gear_xr.usdz")}, None,
+        lambda r: assert_(r["stats"]["readiness_passed"] and r["stats"]["root_is_usd"], "gated USDZ"))
+    add("xr_usdz_gate", "xr.usdz", {"input": j("beams.stl"), "out": j("x.usdz")}, "BAD_ARGS", None)
+
+    # ---------------- Tripo (real tripo-cli against tests/tripo_mock.py; never the real service)
+    tp = {"input": "a small brass gear"}
+    add("tripo_plan", "tripo.plan", {**tp, "scenario": "ar-web"}, None,
+        lambda r: assert_(r["stats"]["generation_credits_estimate"] and "USDZ" in r["stats"]["deliverables"], "plan + estimate"))
+    add("tripo_balance", "tripo.balance", {}, None, lambda r: assert_(r["stats"]["balance"] == 1000, "mock balance"))
+    add("tripo_generate", "tripo.generate", {**tp, "out": j("tripo_gen")}, None,
+        lambda r: assert_(r["stats"]["status"] == "success" and r["stats"]["triangles"] > 0, "model downloaded and checked"))
+    add("tripo_generate_reuse_out", "tripo.generate", {**tp, "out": j("tripo_gen")}, "BAD_ARGS", None)
+    add("tripo_guard", "tripo.generate", {**tp, "out": j("tripo_guard"), "max_credits": 1}, "RESOURCE_LIMIT", None)
+    add("tripo_nowait", "tripo.generate", {**tp, "out": j("tripo_nowait"), "wait": "false"}, None,
+        lambda r: assert_(r["stats"]["task_id"] and r["outputs"][0].endswith("tripo_task.json"), "journaled"))
+    add("tripo_resume", "tripo.task", {"out": j("tripo_nowait"), "wait": "true", "download": "true"}, None,
+        lambda r: assert_(r["stats"]["status"] == "success" and r["stats"]["journaled"] and r["stats"].get("triangles"), "resumed"))
+    add("tripo_failed", "tripo.generate", {"input": "FAIL please", "out": j("tripo_fail")}, "PROCESSING_FAILED", None)
+    add("tripo_broke", "tripo.generate", {"input": "BROKE please", "out": j("tripo_broke")}, "RESOURCE_LIMIT", None)
+    add("tripo_bad_task", "tripo.task", {"task_id": "00000000-0000-0000-0000-000000000000"}, "BAD_ARGS", None)
+
+    # ---------------- ship (core)
+    add("ship_check", "ship.check", {"input": j("gear_xr.glb"), "preset": "xr", "require_traits": "true"}, None,
+        lambda r: assert_(r["stats"]["passed"], f"gear ships to xr: {r['stats']['errors']}"))
+    add("ship_check_gate", "ship.check", {"input": j("gear.glb"), "preset": "xr", "require_traits": "true", "fail": "true"},
+        "INPUT_INVALID", None)
+    add("ship_bundle", "ship.bundle", {"files": [j("gear_xr.glb"), j("star.png")], "out_dir": j("bundle"), "preset": "xr"}, None,
+        lambda r: assert_(r["stats"]["files"] == 2 and r["stats"]["gates"]["gear_xr.glb"]["passed"], "bundled with gate"))
+    add("ship_bundle_missing", "ship.bundle", {"files": [j("star.png"), j("no_such_file.png")], "out_dir": j("bundle_bad")},
+        "INPUT_NOT_FOUND", None)
+    add("ship_bundle_gate", "ship.bundle", {"files": [j("gear_xr.glb")], "out_dir": j("bundle_gate"), "preset": "mobile"}, None,
+        lambda r: assert_(r["stats"]["gates"]["gear_xr.glb"]["passed"], "mobile gate"))
+    add("ship_verify", "ship.verify", {"bundle": j("bundle")}, None, lambda r: assert_(r["stats"]["ok"], "bundle verifies"))
+    add("ship_verify_missing", "ship.verify", {"bundle": j("frames_nope")}, "INPUT_NOT_FOUND", None)
     return [c for c in C if not (quick and c[5])]
 
 
@@ -331,6 +431,24 @@ def judge(cid, tool, expect, check, rc, res):
     return problems
 
 
+def start_tripo_mock(d):
+    """Serve a tiny model through tests/tripo_mock.py and point every child tripo-cli at it with a fake key.
+    The real TRIPO_API_KEY / base URL are always overridden, so the selftest can never spend credits."""
+    import trimesh
+
+    import tripo_mock
+
+    model = os.path.join(d, "tripo_fixture.glb")
+    box = trimesh.creation.box((0.1, 0.1, 0.1))
+    box.apply_translation((0, 0.05, 0))
+    box.export(model)
+    with open(model, "rb") as f1, open(os.path.join(d, "star.png"), "rb") as f2:
+        srv = tripo_mock.start(f1.read(), f2.read())
+    os.environ.update(TRIPO_API_KEY="tsk_selftest_not_a_real_key", TRIPO_API_BASE_URL=srv.base_url,
+                      TRIPO_HOME=os.path.join(d, "tripo_home"))
+    return srv
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="skip img.triposr and video.sfm (several minutes on CPU)")
@@ -340,6 +458,7 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     make_assets(a.out)
+    _mock = start_tripo_mock(a.out)  # daemon thread; lives until the process exits
 
     from agent3d.core import list_tools
 

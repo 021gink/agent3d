@@ -7,19 +7,27 @@ Contract (stable, relied on by agents):
       {"ok": false, "tool", "error": {"code", "message", "hint", "details"}, "elapsed_s"}
   * The CLI prints exactly one JSON object on stdout; all logs go to stderr.
   * Exit code is derived from error.code (see EXIT_CODES).
+
+Deployment controls (both off by default, both apply to the CLI, the MCP server and pipe.run steps alike):
+  A3D_WORKSPACE   os.pathsep-separated roots. Every path parameter (and every @file / .json argument) must resolve
+                  inside one of them, symlinks included. Not an OS sandbox: blender.script still runs arbitrary code.
+  A3D_AUDIT_LOG   append one JSON line per tool call (tool, redacted args, result code, output hashes) to this file.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import re
+import subprocess
 import sys
 import time
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SETUP_SH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "setup.sh")
 
 LEVELS = {
@@ -60,9 +68,88 @@ def log(*args: Any) -> None:
     print("[a3d]", *args, file=sys.stderr, flush=True)
 
 
+# --------------------------------------------------------------------------- workspace jail
+
+
+def workspace_roots() -> list[str]:
+    return [os.path.realpath(r) for r in os.environ.get("A3D_WORKSPACE", "").split(os.pathsep) if r.strip()]
+
+
+def check_workspace(path: str, what: str = "path") -> None:
+    """Refuse a path that resolves (symlinks followed) outside A3D_WORKSPACE. No-op when the variable is unset.
+
+    Typed path parameters are checked by coerce(). A tool that reads a path out of a JSON spec instead (gen.scene
+    file sources, gen.voxel mesh leaves, video.sfm input) must call this itself before touching the file.
+    """
+    roots = workspace_roots()
+    if not roots:
+        return
+    real = os.path.realpath(path)
+    for root in roots:
+        try:
+            if os.path.commonpath([real, root]) == root:
+                return
+        except ValueError:  # different drives on Windows
+            continue
+    raise ToolError("BAD_ARGS", f"{what}: {path!r} is outside the allowed workspace",
+                    hint="A3D_WORKSPACE restricts every file argument; use a path under " + os.pathsep.join(roots))
+
+
+# --------------------------------------------------------------------------- audit log
+
+_SECRET_KEY = re.compile(r"key|token|secret|password|authorization", re.I)
+_AUDIT_MAX_HASH_BYTES = 512 * 1024 * 1024
+
+
+def sha256_file(path: str, chunk: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _redact(value: Any, key: str = "") -> Any:
+    if _SECRET_KEY.search(key):
+        return "<redacted>"
+    if isinstance(value, dict):
+        return {k: _redact(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v) for v in value]
+    if isinstance(value, str) and len(value) > 256:  # inline scripts and data URIs: keep the log line small but traceable
+        return {"sha256": hashlib.sha256(value.encode("utf-8", "replace")).hexdigest(), "chars": len(value)}
+    return value
+
+
+def _audit(name: str, kwargs: dict, res: dict) -> None:
+    path = os.environ.get("A3D_AUDIT_LOG")
+    if not path:
+        return
+    try:
+        outs = []
+        for o in res.get("outputs", [])[:64]:
+            if os.path.isfile(o):
+                size = os.path.getsize(o)
+                outs.append({"path": os.path.abspath(o), "bytes": size,
+                             "sha256": sha256_file(o) if size <= _AUDIT_MAX_HASH_BYTES else None})
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "agent3d": VERSION, "pid": os.getpid(), "tool": name,
+               "ok": bool(res.get("ok")), "code": None if res.get("ok") else (res.get("error") or {}).get("code"),
+               "elapsed_s": res.get("elapsed_s"), "args": _redact(kwargs), "outputs": outs,
+               "warnings": len(res.get("warnings", []))}
+        line = (json.dumps(rec, ensure_ascii=False, default=str) + "\n").encode()
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line)  # a single write() on an O_APPEND fd: lines from concurrent processes do not interleave
+        finally:
+            os.close(fd)
+    except Exception as e:  # the audit trail must never change a tool's result
+        log(f"audit log write failed: {e}")
+
+
 # --------------------------------------------------------------------------- params
 
-PARAM_TYPES = ("str", "int", "float", "bool", "floats", "ints", "json", "path_in", "path_out", "dir_in", "dir_out")
+PATH_TYPES = ("path_in", "path_out", "dir_in", "dir_out")
+PARAM_TYPES = ("str", "int", "float", "bool", "floats", "ints", "json", *PATH_TYPES)
 
 
 @dataclass
@@ -146,13 +233,18 @@ def coerce(p: P, value: Any) -> Any:
                 s = str(value).strip()
                 if s.startswith("@"):
                     path = s[1:]
+                    check_workspace(path, f"param '{p.name}'")
                     if not os.path.isfile(path):
                         raise ToolError("INPUT_NOT_FOUND", f"param '{p.name}': json file not found: {path}")
                     with open(path, encoding="utf-8") as f:
                         v = json.load(f)
-                elif os.path.isfile(s) and s.endswith(".json"):
-                    with open(s, encoding="utf-8") as f:
-                        v = json.load(f)
+                elif s.endswith(".json"):  # no JSON literal ends like this, so it can only be meant as a file
+                    check_workspace(s, f"param '{p.name}'")  # before isfile(): no existence oracle outside the jail
+                    if os.path.isfile(s):
+                        with open(s, encoding="utf-8") as f:
+                            v = json.load(f)
+                    else:
+                        v = json.loads(s)
                 else:
                     v = json.loads(s)
         else:
@@ -173,6 +265,8 @@ def coerce(p: P, value: Any) -> Any:
                 raise _bad(p, f"{x} < min {p.min}")
             if p.max is not None and x > p.max:
                 raise _bad(p, f"{x} > max {p.max}")
+    if t in PATH_TYPES:
+        check_workspace(v, f"param '{p.name}'")  # before the existence checks: no existence oracle outside the jail
     if t == "path_in" and not os.path.isfile(v):
         raise ToolError("INPUT_NOT_FOUND", f"param '{p.name}': file not found: {v}")
     if t == "dir_in" and not os.path.isdir(v):
@@ -225,10 +319,26 @@ def tool(name: str, *, level: str, summary: str, params: list[P], limits: list[s
     return deco
 
 
+INTEGRATION_MODULES = ("live", "xr", "tripo", "ship")
+_loaded = False
+
+
 def _load_all() -> None:
     # Import for registration side-effects. Heavy deps are imported lazily inside tools.
+    global _loaded
+    if _loaded:
+        return
+    import importlib
+
     from . import (gen_basic, gen_hardsurface, gen_scene, gen_forma, gen_voxel, post, render, img2d, img_triposr,  # noqa: F401
                    video, external, doctor, lookdev, web, qa, pipeline)
+    here = os.path.dirname(os.path.abspath(__file__))
+    for mod in INTEGRATION_MODULES:
+        # Integration modules land one at a time; a module whose file is absent is skipped, but any error raised while
+        # importing a module that does exist is a real bug and propagates.
+        if os.path.isfile(os.path.join(here, f"{mod}.py")):
+            importlib.import_module(f".{mod}", __package__)
+    _loaded = True
 
 
 def get_tool(name: str) -> Tool:
@@ -266,7 +376,9 @@ def validate(t: Tool, kwargs: dict) -> dict:
     return out
 
 
-def call(name: str, **kwargs) -> dict:
+# `name` is positional-only in call/run/_run so a tool parameter that is itself called `name` (ship.bundle --name)
+# reaches the tool instead of colliding with the tool name.
+def call(name: str, /, **kwargs) -> dict:
     """Run a tool and raise ToolError on failure. Returns the tool's payload merged with metadata."""
     t = get_tool(name)
     args = validate(t, kwargs)
@@ -281,8 +393,14 @@ def call(name: str, **kwargs) -> dict:
     return {"ok": True, "tool": name, "level": t.level, **payload, "elapsed_s": round(time.time() - t0, 3)}
 
 
-def run(name: str, **kwargs) -> dict:
+def run(name: str, /, **kwargs) -> dict:
     """Run a tool; never raises. Always returns the result envelope."""
+    res = _run(name, **kwargs)
+    _audit(name, kwargs, res)
+    return res
+
+
+def _run(name: str, /, **kwargs) -> dict:
     t0 = time.time()
     try:
         return call(name, **kwargs)
@@ -313,6 +431,33 @@ def require(module: str, install_hint: str = ""):
     except Exception as e:  # ImportError or a broken native lib (OSError)
         raise ToolError("DEPENDENCY_MISSING", f"python module '{module}' unavailable: {e}",
                         hint=install_hint or f"run bash {SETUP_SH}")
+
+
+def exec_cli(cmd: list[str], timeout_s: float, what: str, *, input: str | None = None, env: dict | None = None,
+             cwd: str | None = None) -> tuple[int, str, str]:
+    """Run an external back-end CLI (three-live, tripo) -> (returncode, stdout, stderr). stderr is echoed to the log."""
+    try:
+        p = subprocess.run(cmd, input=input, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout_s, env=env, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        raise ToolError("TIMEOUT", f"{what} exceeded {timeout_s:g}s", hint="raise timeout_s")
+    except OSError as e:  # removed between discovery and exec, wrong architecture, not executable
+        raise ToolError("DEPENDENCY_MISSING", f"{what} cannot be executed: {e.strerror or e}", hint="run `a3d sys.doctor`")
+    if p.stderr.strip():
+        log(f"{what}:", p.stderr.strip()[-2000:])
+    return p.returncode, p.stdout, p.stderr
+
+
+def write_atomic(path: str, data: bytes) -> None:
+    """Write through a sibling temp file + rename: a crash or a concurrent reader never sees a half-written output."""
+    tmp = f"{path}.tmp{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def available_ram_mb() -> int:

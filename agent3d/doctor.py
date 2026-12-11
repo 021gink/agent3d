@@ -49,6 +49,20 @@ TOOL_NEEDS = {
     "qa.check": ["trimesh", "scipy", "shapely"],
     "pipe.run": [],
     "sys.doctor": [],
+    "live.validate": ["three_live"],
+    "live.compile": ["three_live", "numpy"],
+    "live.render": ["three_live", "PIL"],
+    "live.sim": ["three_live"],
+    "xr.traits": ["numpy"],
+    "xr.check": ["numpy"],
+    "xr.usdz": ["three_live", "numpy"],
+    "tripo.plan": ["tripo"],
+    "tripo.balance": ["tripo", "tripo_key"],
+    "tripo.generate": ["tripo", "tripo_key", "numpy"],
+    "tripo.task": ["tripo", "tripo_key", "numpy"],
+    "ship.check": ["numpy"],
+    "ship.bundle": ["numpy"],
+    "ship.verify": [],
 }
 
 
@@ -78,6 +92,8 @@ def doctor(render_check):
     from .blender import find_blender
     from .gen_forma import FORMA_VERSION, forma_version
     from .img_triposr import paths
+    from . import live as _live
+    from . import tripo as _tripo
     from . import web as _web
 
     mods = {}
@@ -101,6 +117,9 @@ def doctor(render_check):
         "node": shutil.which("node"),
         "three": _web.three_version(),
         "web": bool(shutil.which("node") and _web.node_modules() and _web.three_dir()),
+        "three_live": _live.find_cli(),
+        "tripo": _tripo.find_cli(),
+        "tripo_key": _tripo.key_present(),
     }
     try:
         import torch

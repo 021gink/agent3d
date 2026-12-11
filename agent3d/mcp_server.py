@@ -62,6 +62,12 @@ def _schema(params: list[dict]) -> dict:
     return out
 
 
+READ_ONLY_TOOLS = frozenset({
+    "look.library", "post.inspect", "qa.check", "gen.forma_spec", "xr.check", "ship.check", "ship.verify",
+    "tripo.plan", "tripo.balance",
+})
+
+
 def tool_specs() -> tuple[list[dict], dict[str, str]]:
     groups = {g.strip() for g in os.environ.get("A3D_MCP_GROUPS", "").split(",") if g.strip()}
     specs, names = [], {}
@@ -75,8 +81,7 @@ def tool_specs() -> tuple[list[dict], dict[str, str]]:
         n = mcp_name(t["name"])
         names[n] = t["name"]
         specs.append({"name": n, "title": t["name"], "description": desc, "inputSchema": _schema(t["params"]),
-                      "annotations": {"readOnlyHint": t["category"] in ("sys",) or t["name"] in ("look.library", "post.inspect",
-                                                                                                    "qa.check", "gen.forma_spec"),
+                      "annotations": {"readOnlyHint": t["category"] in ("sys",) or t["name"] in READ_ONLY_TOOLS,
                                       "openWorldHint": not t["runs_locally"]}})
     return specs, names
 

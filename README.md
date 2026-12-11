@@ -10,6 +10,10 @@ The production path follows the setup most coding agents use today (Claude Code,
 gen.* / gen.forma  ->  qa.check  ->  look.apply  ->  render.studio  ->  render.web  ->  web.package
    geometry          plausibility    PBR + bake      Cycles/AgX        three.js r170     deployable viewer
                      (3DCodeBench-style failures: floating parts, misalignment, tip-over)
+
+tripo.generate  ->  xr.traits  ->  xr.check / ship.check  ->  xr.usdz / live.compile  ->  ship.bundle  ->  ship.verify
+ cloud text/image   grab, anchor,    XR + delivery gates      USDZ / GLB via google/       manifest with     integrity
+ -> 3D (optional)   explode, lod...                           three-live                   SHA-256 per file  check
 ```
 
 ## Requirements
@@ -18,6 +22,7 @@ gen.* / gen.forma  ->  qa.check  ->  look.apply  ->  render.studio  ->  render.w
 - Python 3.11 or 3.12
 - `ffmpeg` on `PATH` for the video tools
 - Optional: Blender 4.2 LTS (look-dev bake, Cycles studio renders, `blender.script`, bevel/FBX), Node >= 18 + three.js 0.170 + Playwright Chromium (`render.web`), a Forma binary (CAD), a CUDA/CPU torch install (ML relief, TripoSR)
+- Optional: the [google/three-live](https://github.com/google/three-live) CLI v1.5.1 (`live.*`, `xr.usdz`); Node >= 18 + `tripo-cli` 0.11.6 and a `TRIPO_API_KEY` (`tripo.*` cloud generation; `tripo.plan` works without a key)
 
 ## Install
 
@@ -27,7 +32,9 @@ bin/a3d sys.doctor
 bash integrations/install.sh --all        # copy the skill to Claude Code / Codex and print MCP snippets
 ```
 
-Existing installs can be reused: `A3D_BLENDER=/path/to/blender`, `A3D_WEB_NODE_MODULES=/path/to/node_modules` (must contain `three` and `playwright`).
+Existing installs can be reused: `A3D_BLENDER=/path/to/blender`, `A3D_WEB_NODE_MODULES=/path/to/node_modules` (must contain `three` and `playwright`), `A3D_THREE_LIVE=/path/to/three-live-cli`, `A3D_TRIPO=/path/to/tripo`.
+
+`bash setup.sh --with-live --with-tripo` installs the integrations into `~/.cache/three-live/v1.5.1/` (SHA-256 checked on linux-x86_64) and `~/.cache/tripo/`.
 
 `setup.sh` creates `~/.cache/agent3d/venv`, installs the core requirements, and downloads the optional Forma binary when it can. If GitHub is unreachable, point it at a mirror you trust:
 
@@ -60,6 +67,26 @@ bin/a3d web.package --input gear_pbr.glb --out_dir gear_site          # index.ht
 bin/a3d pipe.run --preset hero_asset --input gear.glb --palette scifi --rig dramatic --workdir out/
 ```
 
+XR, three-live and delivery:
+
+```bash
+bin/a3d xr.traits --input gear.glb --out gear_xr.glb --traits '{"*": {"grab": "1-hand", "dimensions": true}}'
+bin/a3d xr.check --input gear_xr.glb --preset mobile-ar             # scale (+ unit guess), budgets, self-contained, trait keys
+bin/a3d xr.usdz --input gear_xr.glb --out gear.usdz                 # gated by xr.check, converted by three-live
+bin/a3d live.validate --input scene.js                              # three-live TLxxx diagnostics for a Three.js scene script
+bin/a3d live.compile --input scene.js --out scene.glb               # userData.xr -> extras.xr, KHR_interactivity
+bin/a3d live.sim --input scene.js --actions '[{"at":0.2,"type":"select","target":"lid"}]' --expect_events '["select:lid"]'
+bin/a3d ship.check --input gear_xr.glb --preset xr --require_traits true
+bin/a3d ship.bundle --files '["gear_xr.glb","gear.usdz"]' --out_dir release/ --preset xr
+bin/a3d ship.verify --bundle release/
+bash examples/xr_delivery/run.sh                                    # the whole chain above, stops at the first failed gate
+
+# cloud generation (costs credits): plan is free, generate journals the task so an interruption never pays twice
+bin/a3d tripo.plan --input "a weathered brass ship's compass" --scenario ar-web
+bin/a3d tripo.generate --input "a weathered brass ship's compass" --out compass/ --max_credits 150
+bin/a3d tripo.task --out compass/ --wait true --download true       # resume after an interruption
+```
+
 Anything the built-in tools don't cover (rigging, geometry nodes, animation) goes through `blender.script` with an agent-written bpy file:
 
 ```bash
@@ -76,7 +103,7 @@ bin/a3d blender.script --script_file twist.py --input gear.glb --out gear_twist.
 | VS Code Copilot | `integrations/vscode.mcp.json` -> `.vscode/mcp.json` |
 | Gemini CLI / Antigravity | `integrations/gemini.settings.json`; reads `GEMINI.md` |
 
-`bin/a3d-mcp` is a dependency-free stdio MCP server (JSON-RPC 2.0). Tool names use `_` instead of `.` (`look_apply`); PNG outputs come back as image content so the model can see its own renders. Load fewer tools with `A3D_MCP_GROUPS=gen,look,render,qa,web,pipe`. It complements interactive bridges such as blender-mcp: see `skills/agent3d/references/blender-mcp.md`. No MCP? Agents can call `bin/a3d` directly; Blender always runs headless in the background.
+`bin/a3d-mcp` is a dependency-free stdio MCP server (JSON-RPC 2.0). Tool names use `_` instead of `.` (`look_apply`); PNG outputs come back as image content so the model can see its own renders. Load fewer tools with `A3D_MCP_GROUPS=gen,look,render,qa,web,pipe` (add `xr,live,tripo,ship` for the XR / delivery tools). It complements interactive bridges such as blender-mcp: see `skills/agent3d/references/blender-mcp.md`. No MCP? Agents can call `bin/a3d` directly; Blender always runs headless in the background.
 
 Every tool takes the same envelope and returns the same envelope:
 
@@ -98,6 +125,10 @@ Failures return `{"ok": false, "tool": "...", "error": {"code": "...", "message"
 | `web.*` | deployable three.js viewer (orbit, beauty/clay/normals/wire, same rig names), offline-vendored or CDN |
 | `blender.*` | run agent-written bpy scripts headless |
 | `pipe.*` | multi-step recipes with `${id.outputs.0}` references; `hero_asset` preset |
+| `xr.*` | three-live XR traits written losslessly to `extras.xr` (BIN chunk byte-identical), XR readiness presets (mobile-ar / headset / desktop-xr), gated USDZ export |
+| `live.*` | google/three-live CLI: validate Three.js scene scripts (TL1xx-TL6xx), compile to GLB/USDZ, headless render sheets / turntables / reference diffs, deterministic interaction simulation with event assertions |
+| `tripo.*` | Tripo cloud text/image -> 3D via the official CLI: free dry-run plans with credit estimate, `max_credits` guard, journaled submit/watch/download, resume |
+| `ship.*` | delivery gate (web / mobile / xr), bundle with `manifest.json` (bytes + SHA-256, gate verdicts), bundle verification |
 | `img.*` | silhouette extrusion, relief, image-to-3D |
 | `video.*` | sharp frame extraction, structure-from-motion |
 | `sys.*` | environment doctor |
@@ -115,7 +146,7 @@ Run `bin/a3d list` for the authoritative set, and `bin/a3d describe <tool>` for 
 
 ## Status
 
-Early development. The geometry/post/validation core is the most mature part. The look-dev, Blender studio, three.js and MCP layers are new: tested end to end on Blender 4.2.23 LTS and three.js 0.170.0, but their parameters may still change. Run `python tests/selftest.py --quick` after upgrading.
+Early development. The geometry/post/validation core is the most mature part. The `xr` / `live` / `tripo` / `ship` integrations are new: tested against three-live CLI v1.5.1 and against tripo-cli 0.11.6 talking to a local mock (`tests/tripo_mock.py`); no real Tripo generation has been run by the selftest. The look-dev, Blender studio, three.js and MCP layers are new: tested end to end on Blender 4.2.23 LTS and three.js 0.170.0, but their parameters may still change. Run `python tests/selftest.py --quick` after upgrading.
 
 ## License
 

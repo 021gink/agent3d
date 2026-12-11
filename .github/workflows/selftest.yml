@@ -1,0 +1,58 @@
+name: selftest
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-only:
+    # Bare core install: every case that needs an optional dependency is SKIP, the rest must PASS.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgl1 libegl1 libosmesa6 libglu1-mesa libgomp1 >/dev/null
+      - name: Install core stack
+        run: bash setup.sh
+      - name: Selftest (core only)
+        run: ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --core-only --out "$RUNNER_TEMP/selftest"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-core-only
+          path: ${{ runner.temp }}/selftest/selftest_report.json
+
+  integrations:
+    # three-live and Tripo. Tripo runs against tests/tripo_mock.py with a fake key: no secrets, no credits.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgl1 libegl1 libosmesa6 libglu1-mesa libgomp1 ffmpeg >/dev/null
+      - name: Install core + three-live + tripo-cli
+        run: bash setup.sh --with-live --with-tripo
+      - name: Doctor
+        run: bin/a3d sys.doctor --render_check false
+      - name: Selftest (quick)
+        env:
+          TRIPO_API_KEY: ""
+        run: ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --out "$RUNNER_TEMP/selftest"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-integrations
+          path: ${{ runner.temp }}/selftest/selftest_report.json

@@ -1,0 +1,15 @@
+[
+  {"id": "g", "tool": "gen.hardsurface", "args": {"preset": "gear", "out": "gear.glb"}},
+  {"id": "q", "tool": "qa.check", "args": {"input": "${g.outputs.0}"}},
+  {"id": "t", "tool": "xr.traits", "args": {"input": "${g.outputs.0}", "out": "gear_xr.glb",
+    "traits": {"*": {"grab": "1-hand", "dimensions": true, "anchor": "table"}}}},
+  {"id": "s", "tool": "live.sim", "args": {"input": "${t.outputs.0}", "duration": 0.5,
+    "expect_events": ["xrTrait:grab:geometry_0", "xrTrait:anchor:geometry_0"]}},
+  {"id": "x", "tool": "xr.check", "args": {"input": "${t.outputs.0}", "preset": "mobile-ar", "fail": true}},
+  {"id": "u", "tool": "xr.usdz", "args": {"input": "${t.outputs.0}", "out": "gear.usdz"}},
+  {"id": "r", "tool": "live.render", "args": {"input": "${t.outputs.0}", "out": "gear_sheet.png", "grid": true}},
+  {"id": "c", "tool": "ship.check", "args": {"input": "${t.outputs.0}", "preset": "xr", "require_traits": true, "fail": true}},
+  {"id": "b", "tool": "ship.bundle", "args": {"files": ["${t.outputs.0}", "${u.outputs.0}", "${r.outputs.0}"],
+    "out_dir": "release", "name": "gear-xr", "preset": "xr"}},
+  {"id": "v", "tool": "ship.verify", "args": {"bundle": "release"}}
+]

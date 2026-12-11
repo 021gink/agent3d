@@ -34,6 +34,13 @@ If `blender` or `web` is missing: `bash setup.sh --with-blender --with-web`.
 6. **Hero output** - `render.studio --rig studio|product|dramatic|outdoor` (Cycles, AgX, OIDN). Turntable: `--frames 72 --out x.mp4`.
    Check `stats.image` warnings (clipping / too dark / low contrast) and adjust `light_gain`, `rig`, `background`.
 7. **Ship** - `web.package --out_dir site/` (deployable three.js viewer), `post.convert` to FBX/USD, `save_blend` for a human.
+   Gate first: `ship.check --preset web|mobile|xr`, then `ship.bundle --files '[...]' --out_dir release/` (manifest with
+   SHA-256 per file) and `ship.verify --bundle release/`.
+
+For AR / headsets: `xr.traits` (grab, anchor, billboard, explode, lod, ... in three-live's vocabulary) -> `xr.check` ->
+`xr.usdz` for Quick Look / visionOS. For Three.js scene scripts: `live.validate` -> `live.compile` -> `live.sim
+--expect_events` to test behaviour. Cloud generation: `tripo.plan` (free) before `tripo.generate --max_credits N`.
+See [references/xr-live-tripo.md](references/xr-live-tripo.md).
 
 `pipe.run --preset hero_asset --input part.glb --workdir out/` runs steps 4-7 in one call; custom recipes use
 `--steps '[{"id":"g","tool":"gen.forma","args":{...}},{"tool":"look.apply","args":{"input":"${g.outputs.0}", ...}}]'`.
@@ -46,6 +53,8 @@ If `blender` or `web` is missing: `bash setup.sh --with-blender --with-web`.
 - One material per semantic part. Keep the palette to 3-5 materials; one accent colour.
 - Everything touching the ground must actually touch it (`qa.check` `lift_m` tells you how far to move).
 - Web budget: < 500k triangles, textures <= 2048 px (`bake_size`), Draco optional (`--draco true`).
+- Tripo costs credits: always `tripo.plan` first, pass `--max_credits`, and never retry `tripo.generate` into the same `--out`;
+  resume with `tripo.task --out <dir> --wait true --download true`. Never print or write `TRIPO_API_KEY`.
 - Blender-only ideas (rigging, geometry nodes, animation, sculpt modifiers): write a bpy script and run `blender.script`.
   For live interactive editing with a human, hand off `save_blend` to a Blender MCP session ([references/blender-mcp.md](references/blender-mcp.md)).
 
@@ -55,3 +64,4 @@ If `blender` or `web` is missing: `bash setup.sh --with-blender --with-web`.
 - [references/art-direction.md](references/art-direction.md) - Forma modelling style guide, palettes, rigs, camera
 - [references/qa.md](references/qa.md) - reading qa.check and fixing each failure
 - [references/blender-mcp.md](references/blender-mcp.md) - combining with blender-mcp / Blender skills
+- [references/xr-live-tripo.md](references/xr-live-tripo.md) - XR traits, three-live, Tripo, ship gates and bundles
