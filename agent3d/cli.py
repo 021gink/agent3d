@@ -121,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
             if "level" in opts and opts["level"] not in LEVELS:
                 raise ToolError("BAD_ARGS", f"unknown level {opts['level']!r}", hint=f"one of {list(LEVELS)}")
             tools = list_tools()
+            categories = sorted({t["category"] for t in tools})
+            if "category" in opts and opts["category"] not in categories:
+                raise ToolError("BAD_ARGS", f"unknown category {opts['category']!r}", hint=f"one of {categories}")
             if "level" in opts:
                 tools = [t for t in tools if t["level"] == opts["level"]]
             if "category" in opts:

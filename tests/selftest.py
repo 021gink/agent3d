@@ -46,12 +46,12 @@ NEEDS = {
     **{c: ("tripo",) for c in TRIPO_CASES},
     "look_blender": ("blender",), "studio": ("blender",), "studio_turntable_gif": ("blender",), "blender_script": ("blender",),
     "look_blender_flat": ("blender",), "inspect_3mf": ("lxml",), "inspect_dae": ("collada",),
-    "web_render": ("web",),
+    "web_render": ("web",), "web_package_offline": ("web",),
     "forma_flange": ("forma",), "forma_flange_repeat": ("forma",), "forma_step": ("forma",),
     "forma_ply_via_glb": ("forma",), "forma_strict_fail": ("forma",), "forma_syntax_err": ("forma",),
     "forma_nothing": ("forma",), "forma_spec": ("forma",), "features": ("forma",),
     "bevel": ("blender",),
-    "preview": ("osmesa",), "turntable_mp4": ("osmesa",),
+    "preview": ("osmesa",), "turntable_mp4": ("osmesa", "ffmpeg"),
     "relief": ("torch", "transformers"),
     "triposr": ("torch", "transformers", "triposr_weights"),
     "frames": ("ffmpeg",), "sfm": ("pycolmap", "ffmpeg"),
@@ -91,6 +91,22 @@ def a3d(tool, args: dict, timeout=900, extra_env=None, cwd=None):
     except json.JSONDecodeError:
         res = {"ok": False, "_stdout_not_json": p.stdout[-500:], "_stderr": p.stderr[-1500:]}
     return p.returncode, res, time.monotonic() - t0
+
+
+def path_without(work, *names):
+    """A PATH equal to the current one minus `names`: one folder of symlinks to every other executable, so bash,
+    env and python stay reachable even when the hidden tool lives in /usr/bin next to them."""
+    shadow = os.path.join(work, "_path_without_" + "_".join(names))
+    os.makedirs(shadow, exist_ok=True)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not os.path.isdir(d):
+            continue
+        for f in os.listdir(d):
+            src, dst = os.path.join(d, f), os.path.join(shadow, f)
+            if f in names or os.path.lexists(dst) or not (os.path.isfile(src) and os.access(src, os.X_OK)):
+                continue
+            os.symlink(src, dst)
+    return shadow
 
 
 def sha(path):
@@ -208,6 +224,10 @@ def cases(o, quick):
 
     # ---------------- sys
     add("doctor", "sys.doctor", {}, None, lambda r: r["stats"]["capabilities"])
+    # `list` is a CLI command, not a tool: it goes through the same argv path an agent uses.
+    add("list_category", "list", {"category": "xr"}, None,
+        lambda r: assert_(sorted(t["name"] for t in r["tools"]) == ["xr.check", "xr.traits", "xr.usdz"], f"xr tools: {r['tools']}"))
+    add("list_bad_category", "list", {"category": "nosuch"}, "BAD_ARGS", None)
     add("doctor_unprobed", "sys.doctor", {"render_check": "false"}, None,
         lambda r: assert_(r["stats"]["capabilities"]["osmesa"] is None
                           and not any("osmesa" in w and "unavailable" in w for w in r["warnings"]),
@@ -289,6 +309,15 @@ def cases(o, quick):
     add("normalize", "post.normalize", {"input": j("beams.stl"), "out": j("beams_norm.glb"), "input_units": "mm", "input_up": "z",
                                         "scale_mode": "none"}, None, None)
     add("convert", "post.convert", {"input": j("csg.glb"), "out": j("csg.obj")}, None, None)
+    # Cases run with cwd = <out>: a relative out must give relative sidecars too (one path form per result).
+    same_form = lambda r: assert_(all(p.startswith("rel/") for p in r["outputs"]) and len(r["outputs"]) > 1,
+                                  f"main file and sidecars in the caller's path form: {r['outputs']}")
+    add("rel_gltf_sidecars", "gen.primitive", {"shape": "box", "out": "rel/box.gltf"}, None, same_form)
+    add("rel_obj_sidecars", "post.convert", {"input": j("csg.glb"), "out": "rel/csg.obj"}, None, same_form)
+    # ffmpeg hidden from PATH: render.studio must refuse an .mp4 before it looks for Blender or renders a frame.
+    add("studio_mp4_no_ffmpeg", "render.studio", {"input": j("csg.glb"), "out": j("studio.mp4"), "frames": "2"},
+        "DEPENDENCY_MISSING", lambda r: assert_("ffmpeg" in r["error"]["message"], f"names ffmpeg: {r['error']}"))
+    CASE_ENV["studio_mp4_no_ffmpeg"] = {"PATH": path_without(o, "ffmpeg")}
     add("pc2mesh", "post.pc2mesh", {"input": j("points.ply"), "out": j("pc_mesh.ply")}, None, None)
     add("bevel", "post.bevel", {"input": j("csg.glb"), "out": j("csg_bevel.glb"), "width": 0.02}, None, None)
     add("missing_input", "post.inspect", {"input": j("does_not_exist.glb")}, "INPUT_NOT_FOUND", None)
@@ -339,6 +368,10 @@ def cases(o, quick):
     add("web_render_stl", "render.web", {"input": j("extrude.stl"), "out": j("x.png")}, "INPUT_INVALID", None)
     add("web_package", "web.package", {"input": j("gear.glb"), "out_dir": j("gear_site"), "offline": "false"}, None,
         lambda r: assert_("cdn.jsdelivr.net" in Path(r["outputs"][0]).read_text(encoding="utf-8"), "CDN importmap"))
+    draco = Path(o, "gear_site_offline", "three", "examples", "jsm", "libs", "draco", "gltf")
+    add("web_package_offline", "web.package", {"input": j("gear.glb"), "out_dir": j("gear_site_offline"), "offline": "true"}, None,
+        lambda r: assert_(sorted(p.name for p in draco.iterdir()) == ["draco_decoder.js", "draco_decoder.wasm", "draco_wasm_wrapper.js"],
+                          f"only the Draco decoder is vendored: {sorted(p.name for p in draco.iterdir())}"))
     add("pipe", "pipe.run", {"workdir": j("pipe"), "steps": [
         {"id": "p", "tool": "gen.primitive", "args": {"shape": "rounded_box", "size": "0.2,0.1,0.1", "bevel": 0.01, "out": "p.glb"}},
         {"tool": "qa.check", "args": {"input": "${p.outputs.0}"}}]}, None,
@@ -450,8 +483,25 @@ def artifact_graph(all_cases):
     return producer, consumes
 
 
-def judge(cid, tool, expect, check, rc, res):
-    """-> list of problems (empty means PASS)."""
+# Output suffixes that imply an optional encoder, whatever the tool: a case writing one must say so in NEEDS, or it
+# FAILs instead of SKIPping on a host without it.
+SUFFIX_NEEDS = {".mp4": "ffmpeg"}
+
+
+def harness_problems(all_cases):
+    """Static consistency of the case table itself (NEEDS vs what each case writes)."""
+    problems = []
+    for cid, _tool, args, expect, *_ in all_cases:
+        for k, v in args.items():
+            if k in OUT_KEYS and isinstance(v, str) and expect is None:
+                dep = SUFFIX_NEEDS.get(os.path.splitext(v)[1].lower())
+                if dep and dep not in NEEDS.get(cid, ()):
+                    problems.append(f"case {cid} writes {os.path.basename(v)} but NEEDS[{cid!r}] lacks {dep!r}")
+    return problems
+
+
+def judge(cid, tool, expect, check, rc, res, cwd="."):
+    """-> list of problems (empty means PASS). Relative outputs are resolved against the cwd the case ran in."""
     problems = []
     if "_stdout_not_json" in res:
         problems.append(f"stdout is not JSON: {res['_stdout_not_json']!r} stderr: {res['_stderr'][-400:]!r}")
@@ -461,7 +511,8 @@ def judge(cid, tool, expect, check, rc, res):
         elif rc != 0:
             problems.append(f"ok but exit code {rc}")
         for p in res.get("outputs", []):
-            if not os.path.isfile(p) or os.path.getsize(p) == 0:
+            f = os.path.join(cwd, p)
+            if not os.path.isfile(f) or os.path.getsize(f) == 0:
                 problems.append(f"output missing/empty: {p}")
         if res.get("ok") and check:
             try:
@@ -523,6 +574,10 @@ def main():
     by_id = {c[0]: c for c in all_cases}
 
     report, fails, skipped = [], 0, 0
+    harness = harness_problems(cases(a.out, False))
+    for p in harness:
+        print(f"FAIL harness: {p}", flush=True)
+    fails += len(harness)
     ran: dict[str, str] = {}  # case id -> PASS | FAIL | SKIP
 
     def run_case(cid, depth=0):
@@ -555,7 +610,7 @@ def main():
         # cwd = <out>: whatever a back-end CLI drops into its working directory (tripo-cli writes .tripo/context.json)
         # stays with the other test artifacts instead of landing in the repository.
         rc, res, dt = a3d(tool, args, extra_env=CASE_ENV.get(cid), cwd=a.out)
-        problems = judge(cid, tool, expect, check, rc, res)
+        problems = judge(cid, tool, expect, check, rc, res, cwd=a.out)
         status = "PASS" if not problems else "FAIL"
         ran[cid] = status
         fails += bool(problems)

@@ -155,6 +155,7 @@ def render_web(input, out, rig, mode, views, width, height, background, framing,
                       "console": res.get("console", [])[-20:]}}
 
 
+DRACO_DECODER_FILES = ("draco_decoder.js", "draco_decoder.wasm", "draco_wasm_wrapper.js")
 _IMPORT_RE = re.compile(r"""(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)""")
 
 
@@ -186,9 +187,13 @@ def _vendor_three(src_three: str, dst_three: str) -> list[str]:
         os.makedirs(os.path.dirname(d), exist_ok=True)
         shutil.copyfile(os.path.join(src_three, rel), d)
         copied.append(rel)
-    draco = os.path.join(src_three, "examples", "jsm", "libs", "draco", "gltf")
-    if os.path.isdir(draco):
-        shutil.copytree(draco, os.path.join(dst_three, "examples", "jsm", "libs", "draco", "gltf"), dirs_exist_ok=True)
+    draco_rel = os.path.join("examples", "jsm", "libs", "draco", "gltf")
+    for f in DRACO_DECODER_FILES:  # DRACOLoader fetches these; the 954 KB draco_encoder.js is never loaded
+        src = os.path.join(src_three, draco_rel, f)
+        if os.path.isfile(src):
+            os.makedirs(os.path.join(dst_three, draco_rel), exist_ok=True)
+            shutil.copyfile(src, os.path.join(dst_three, draco_rel, f))
+            copied.append(os.path.join(draco_rel, f))
     return copied
 
 

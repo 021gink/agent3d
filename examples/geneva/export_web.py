@@ -6,6 +6,7 @@ animation is provably driven by the same law the verification used.
 import json
 import math
 import os
+import shutil
 
 import numpy as np
 from shapely.geometry import Point, MultiPolygon
@@ -111,6 +112,11 @@ def main():
         json.dump(verify, f, separators=(",", ":"))
         f.write(";\n")
 
+    # build/geneva.glb is authoritative; the page loads a copy so web/ can be served on its own.
+    model = os.path.join(WEB, "model", "geneva.glb")
+    os.makedirs(os.path.dirname(model), exist_ok=True)
+    shutil.copyfile(os.path.join(B.OUT, "geneva.glb"), model)
+
     idx = [r for r in rows if abs(((r["phi"] + 180) % 360) - 180) < edge - 7.0]
     print(f"lock kept {data['derived']['lock_kept']:.1f}%  relief {relief.area:.2f} mm^2")
     print(f"gamma {gam:.2f}  arc margin {data['derived']['arc_margin']:.2f} deg")
@@ -121,7 +127,7 @@ def main():
           f"indexing gap {min(r['gap'] for r in idx):.4f} .. {max(r['gap'] for r in idx):.4f} mm")
     free = [p for p in play if p[1] > 0 or p[2] > 0]
     print(f"dwell play: {len(free)}/{len(play)} phases, worst {max(max(p[1], p[2]) for p in play):.4f} deg")
-    print(f"wrote {path} ({os.path.getsize(path)/1024:.0f} KB) and {vpath}")
+    print(f"wrote {path} ({os.path.getsize(path)/1024:.0f} KB), {vpath} and {model}")
 
 
 if __name__ == "__main__":

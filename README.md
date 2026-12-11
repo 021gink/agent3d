@@ -108,10 +108,10 @@ bin/a3d blender.script --script_file twist.py --input gear.glb --out gear_twist.
 Every tool takes the same envelope and returns the same envelope:
 
 ```json
-{"ok": true, "tool": "gen.primitive", "outputs": ["part.glb"], "stats": {}, "warnings": [], "details": {}}
+{"ok": true, "tool": "gen.primitive", "level": "stable", "outputs": ["part.glb"], "stats": {}, "warnings": [], "elapsed_s": 0.04}
 ```
 
-Failures return `{"ok": false, "tool": "...", "error": {"code": "...", "message": "...", "hint": "...", "details": {}}}` with a process exit code derived from the code. Codes are stable (`agent3d/core.py` `EXIT_CODES`): `INTERNAL` (1), `BAD_ARGS` (2), `INPUT_NOT_FOUND` (3), `INPUT_INVALID` (4), `DEPENDENCY_MISSING` (5), `EXTERNAL_UNAVAILABLE` (6), `RESOURCE_LIMIT` (7), `PROCESSING_FAILED` (8), `TIMEOUT` (9).
+Failures return `{"ok": false, "tool": "...", "error": {"code": "...", "message": "...", "hint": "...", "details": {}}, "elapsed_s": 0.0}` with a process exit code derived from the code. Only the error carries `details`. CLI-level errors that happen before a tool is chosen (`a3d list --category nosuch`, an unknown option) have no `tool` and no `elapsed_s`. Codes are stable (`agent3d/core.py` `EXIT_CODES`): `INTERNAL` (1), `BAD_ARGS` (2), `INPUT_NOT_FOUND` (3), `INPUT_INVALID` (4), `DEPENDENCY_MISSING` (5), `EXTERNAL_UNAVAILABLE` (6), `RESOURCE_LIMIT` (7), `PROCESSING_FAILED` (8), `TIMEOUT` (9).
 
 ## Tool groups
 
@@ -141,7 +141,7 @@ Run `bin/a3d list` for the authoritative set, and `bin/a3d describe <tool>` for 
 - `.glb` outputs are **meters, +Y up**; `.stl`/`.obj` keep the script's units and CAD's **+Z up** convention.
 - Outputs are deterministic: the same arguments produce byte-identical meshes.
 - Every tool declares its limits in `describe`; read them before composing a pipeline.
-- `gen.*` / `post.*` outputs are single material per mesh with no UVs. `look.apply` adds UVs, per-part PBR materials and baked maps; its GLBs look the same in Blender, three.js, Unity and Unreal.
+- `gen.*` / `post.*` outputs are single material per mesh with no UVs. `look.apply` adds UVs, per-part PBR materials and baked maps; its GLBs look the same in Blender, three.js, Unity and Unreal. Palette colours are given as sRGB `#rrggbb` and written as linear `baseColorFactor` on both back ends (Blender and the trimesh fallback), as glTF requires. See `CHANGELOG.md` for output changes.
 - Material, palette and rig names live in one place (`agent3d/looks.py`) and are shared by Blender and three.js, so `--rig dramatic` means the same light in both renderers.
 - Run `qa.check` after every step that composes parts: disconnected and misaligned parts are the most common failure of code-generated 3D.
 

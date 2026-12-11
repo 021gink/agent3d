@@ -213,6 +213,19 @@ def check_checkpoint_layout() -> list[str]:
     return problems
 
 
+# (copy served by a page, authoritative build output) pairs that the example's own export step keeps identical.
+EXAMPLE_COPIES = [("examples/geneva/web/model/geneva.glb", "examples/geneva/build/geneva.glb")]
+
+
+def check_example_assets() -> list[str]:
+    """Checked-in copies of example builds match the build output they were copied from."""
+    import filecmp
+
+    return [f"{copy} differs from {src}: rerun the example's export step"
+            for copy, src in EXAMPLE_COPIES
+            if not filecmp.cmp(os.path.join(ROOT, copy), os.path.join(ROOT, src), shallow=False)]
+
+
 def _module_unused_imports(tree) -> list[tuple[int, str]]:
     import ast
 
@@ -292,6 +305,46 @@ def check_docs_registry() -> list[str]:
     return problems
 
 
+def check_docs_envelope() -> list[str]:
+    """The README success / failure envelopes have exactly the keys a real call returns."""
+    import json
+
+    _registry()
+    from agent3d.core import run
+
+    readme = read("README.md")
+    m = re.search(r"same envelope:\s*```json\n(\{.*?\})\n```\s*Failures return `(\{.*?\})`", readme, re.S)
+    if not m:
+        return ["README.md: envelope example block not found after 'returns the same envelope:'"]
+    doc_ok, doc_err = json.loads(m.group(1)), json.loads(m.group(2))
+    with tempfile.TemporaryDirectory(prefix="a3d_env_") as td:
+        real_ok = run("gen.primitive", shape="box", out=os.path.join(td, "part.glb"))
+        real_err = run("post.inspect", input=os.path.join(td, "missing.glb"))
+    problems = []
+    for what, doc, real in (("success", doc_ok, real_ok), ("failure", doc_err, real_err)):
+        if set(doc) != set(real):
+            problems.append(f"README.md {what} envelope keys {sorted(doc)} != real {sorted(real)}")
+    if set(doc_err.get("error", {})) != set(real_err.get("error", {})):
+        problems.append(f"README.md error keys {sorted(doc_err.get('error', {}))} != real {sorted(real_err.get('error', {}))}")
+    return problems
+
+
+def check_mcp_read_only() -> list[str]:
+    """No tool that can write a file is advertised to MCP clients with readOnlyHint (qa.check --report, live.validate --out)."""
+    tools, _ship = _registry()
+    from agent3d import mcp_server
+
+    by_name = {t["name"]: t for t in tools}
+    problems = [f"READ_ONLY_TOOLS names unknown tool {n}" for n in sorted(mcp_server.READ_ONLY_TOOLS - set(by_name))]
+    specs, _names = mcp_server.tool_specs()
+    for s in specs:
+        t = by_name[s["title"]]
+        outs = [p["name"] for p in t["params"] if p["type"] in ("path_out", "dir_out")]
+        if s["annotations"]["readOnlyHint"] and outs:
+            problems.append(f"{t['name']}: readOnlyHint but writes {outs}")
+    return problems
+
+
 # --------------------------------------------------------------------------- runner
 
 CHECKS = {
@@ -303,6 +356,9 @@ CHECKS = {
     "checkpoint_layout": check_checkpoint_layout,
     "unused_imports": check_unused_imports,
     "docs_registry": check_docs_registry,
+    "docs_envelope": check_docs_envelope,
+    "mcp_read_only": check_mcp_read_only,
+    "example_assets": check_example_assets,
 }
 
 

@@ -14,7 +14,7 @@ by two independent instruments, delivered as an animated three.js scene.
 | `verify2d.py` | exact 2D verification → `build/verify2d.json` |
 | `sweep3d.py` | 3D exact-boolean phase sweep → `build/verify3d.json` |
 | `play_scan.py` | dwell play vs locking fit and vs locking radius |
-| `export_web.py` | dumps `web/geneva_data.js` + `web/verify.js` |
+| `export_web.py` | dumps `web/geneva_data.js` + `web/verify.js`, copies `build/geneva.glb` (authoritative) to `web/model/` |
 | `web/geneva.html` | animated scene driven by the law, with the sweep evidence plotted |
 | `shot.mjs` | headless screenshots of the scene |
 

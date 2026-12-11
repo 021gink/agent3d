@@ -62,10 +62,17 @@ def _schema(params: list[dict]) -> dict:
     return out
 
 
+# Tools that only read. A tool with any file output parameter (qa.check --report, live.validate --out) is never
+# annotated read-only, even when the output is optional: read_only_hint() enforces that for this list too.
 READ_ONLY_TOOLS = frozenset({
-    "look.library", "post.inspect", "post.features", "qa.check", "gen.forma_spec", "xr.check", "ship.check", "ship.verify",
+    "look.library", "post.inspect", "post.features", "gen.forma_spec", "xr.check", "ship.check", "ship.verify",
     "tripo.plan", "tripo.balance",
 })
+
+
+def read_only_hint(t: dict) -> bool:
+    writes = any(p["type"] in ("path_out", "dir_out") for p in t["params"])
+    return not writes and (t["category"] == "sys" or t["name"] in READ_ONLY_TOOLS)
 
 
 def tool_specs() -> tuple[list[dict], dict[str, str]]:
@@ -81,7 +88,7 @@ def tool_specs() -> tuple[list[dict], dict[str, str]]:
         n = mcp_name(t["name"])
         names[n] = t["name"]
         specs.append({"name": n, "title": t["name"], "description": desc, "inputSchema": _schema(t["params"]),
-                      "annotations": {"readOnlyHint": t["category"] in ("sys",) or t["name"] in READ_ONLY_TOOLS,
+                      "annotations": {"readOnlyHint": read_only_hint(t),
                                       "openWorldHint": not t["runs_locally"]}})
     return specs, names
 
