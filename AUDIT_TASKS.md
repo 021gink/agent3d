@@ -12,12 +12,14 @@ bash setup.sh --with-live --with-tripo --with-blender --with-web   # ~2 min, ~4 
 ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --out /tmp/a3d_runs/full
 ```
 
-Expected on this commit (Amazon Linux 2023, 2 vCPU, Python 3.11.17, Blender 4.2.23, no torch):
+Expected after the T1-T5 commit (113 cases; Amazon Linux 2023, 2 vCPU, Python 3.11, no torch). The last
+row was measured **without Blender** (not installed in that sandbox); with Blender 4.2 the 8 Blender
+skips run as well, which leaves only `relief` skipped, as on cp01.
 
-| run | cases | passed | failed | skipped | time |
-|---|---|---|---|---|---|
-| `--quick --core-only` | 107 | **64** | **0** | **43** | ~1.5 min |
-| `--quick` | 107 | **106** | **0** | **1** (`relief`: torch) | ~2.5 min |
+| run | cases | passed | failed | skipped |
+|---|---|---|---|---|
+| `--quick --core-only` | 113 | **69** | **0** | **44** |
+| `--quick`, no Blender | 113 | **104** | **0** | **9** (7 Blender, `qa_baked` / `web_render` via `look_blender`, `relief`: torch) |
 
 Both runs end with `PASS determinism ...` and one `PASS repo:<check>` line per repository check. The
 62 / 45 recorded for cp01 came from a venv built before `lxml` and `pycollada` were added to
@@ -46,7 +48,7 @@ Rules for the next checkpoint:
   cp02 and was caught by that command). `tests/selftest.py` now refuses to start when `bin/a3d` is not
   executable and says so.
 - Do not change bytes of existing outputs (colour, geometry, JSON schema) without a line in
-  `PROGRESS.md` and a note here: downstream assets are hash-checked.
+  `CHANGELOG.md` and a note here: downstream assets are hash-checked.
 - Keep diffs small and reversible; one checkpoint per group, each committed on its own.
 
 ## Fixed in cp01 (verify by re-running the suite)
@@ -58,7 +60,7 @@ Rules for the next checkpoint:
 | B3a | `.gltf` returns the main file first, sidecars after | `agent3d/meshio.py` (`save`) | `primitive_gltf` |
 | B5 | `.3mf` / `.dae` report `DEPENDENCY_MISSING`; `lxml`, `pycollada` added to requirements and doctor | `agent3d/meshio.py`, `requirements.txt`, `agent3d/doctor.py` | `inspect_3mf`, `inspect_dae` (skip without the modules) |
 | B6 | `sys.doctor render_check=false` reports unprobed tools as `null`, not missing | `agent3d/doctor.py` | `doctor_unprobed` |
-| B11 | `render.studio` checks ffmpeg before path-tracing frames | `agent3d/lookdev.py` | manual (no case yet, see T5) |
+| B11 | `render.studio` checks ffmpeg before path-tracing frames | `agent3d/lookdev.py` | `studio_mp4_no_ffmpeg` (T2) |
 | B12 | trimesh backend converts sRGB hex to linear like the Blender backend | `agent3d/lookdev.py` (`_hex_linear`) | `look_trimesh_linear`, `look_blender_flat` |
 | B14 | dead `glbio.with_root_scale` removed, docstring corrected | `agent3d/glbio.py` | import + suite |
 | B15 | integration modules imported directly, no file-existence scaffold | `agent3d/core.py` (`_load_all`) | suite |
@@ -104,74 +106,52 @@ Measured before the fix, because two of the original descriptions were off:
   again drops the executable bit on the three scripts; `git diff --summary` shows mode-only changes, and
   `git checkout -- bin integrations` restores them. Use `unzip` (Info-ZIP) to keep the bits.
 
-## Remaining work
+## Fixed in cp03 - examples and leftovers (`6f40509`)
 
-Order: cp03 -> cp04 -> cp05 (new findings) -> the cp01 follow-ups T1-T5. Each group is a separate commit.
+| id | fix | where | verified by |
+|---|---|---|---|
+| B7 | `vendor/` never existed: the import map is pinned to `three@0.170.0` on jsDelivr; `capture.mjs` serves those URLs from the local `node_modules/three` so captures stay offline | `examples/deepseek/web/index.html`, `capture.mjs` | `repo:html_importmaps` |
+| B8 | `_args*.json` paths are relative to the args file; author-machine paths removed | `examples/deepseek/web/_args*.json`, `capture.mjs` | `repo:machine_paths` |
+| B9 | `_run.sh` changes to its own directory, not `/mnt/d/agent3d` | `_run.sh` | `repo:machine_paths` |
+| B10 | `LD_LIBRARY_PATH` prefix comes from `A3D_EXTRA_LD_LIBRARY_PATH`; no empty entry (current directory) | `examples/deepseek/experiment.py` | `repo:machine_paths` |
+| B13 | `checkpoint.py` packs this repository into `.checkpoints/` (ignored) and keeps file modes | `checkpoint.py`, `.gitignore` | `repo:checkpoint_layout` |
+| B20 | unused `wheel2d` recompute and imports removed | `examples/geneva/build.py`, `sweep3d.py` | `repo:unused_imports` |
+| B22 | `examples/deepseek/scripts/`, `_probe*/`, `.checkpoints/`, `.cursor/` ignored | `.gitignore` | `repo:gitignore_outputs` |
 
-### cp03 - examples and leftovers
+All five new checks are red on `2e9a7c7`.
 
-- **B7** `examples/deepseek/web/index.html` imports `./vendor/three.module.js` and
-  `./vendor/OrbitControls.js`; `vendor/` is not in the repository. Either add the two files (about 1.3 MB)
-  or switch the import map to a pinned CDN URL and say so in the example README.
-- **B8** `examples/deepseek/web/_args*.json` contain absolute paths from the author's machine
-  (`/home/bob/...`, `/mnt/f/...`). Rewrite them as paths relative to the example directory or as
-  placeholders filled by the runner.
-- **B9** `_run.sh` hard-codes `cd /mnt/d/agent3d` and is cited by `examples/geneva/REPORT.md`. Derive the
-  directory from the script location (`cd "$(dirname "$0")"`).
-- **B10** `examples/deepseek/experiment.py` sets `LD_LIBRARY_PATH=/tmp/_deb/root/...:` (machine specific,
-  trailing colon adds the current directory). Take it from an environment variable and document it.
-- **B13** `checkpoint.py` computes `PROJECT = dirname(HERE)`, so running it at the repository root writes
-  `<parent>/public/agent3d-checkpoints`; `INCLUDE` packs `agent3d/`, `PROGRESS.md`, `checkpoint.py`.
-  Decide: either remove the file from the published tree, or point `OUT_DIR` at `.checkpoints/` inside the
-  repo (and ignore that directory). Do not leave it half-working.
-- **B20** `examples/geneva/build.py` recomputes an unused `wheel = G.wheel2d(0.0)` per call;
-  `examples/geneva/sweep3d.py` has unused imports. Remove.
-- **B22** `.gitignore`: `examples/deepseek/scripts/` (default output of that example's `build.py`) is not
-  ignored.
+## Fixed in cp04 - documentation (`6d6d915`)
 
-### cp04 - documentation
+| id | fix | where | verified by |
+|---|---|---|---|
+| B21b | README tool groups gain the `ext.*` row; `references/pipeline.md` lists the 11 tools it missed; `SKILL.md` states the `ship.check` web gate (300k triangles, > 4096 px rejected) | `README.md`, `skills/agent3d/...` | `repo:docs_registry` (registry and ship presets vs the docs) |
 
-- **B21b** `README.md` tool-group table has no `ext.*` row; `skills/agent3d/references/pipeline.md` says
-  "every tool" but misses 11; `SKILL.md` web triangle budget (500k) disagrees with `ship.check` (300k).
-  Add a small script that compares the registry with the docs and fails on drift.
+## Fixed in cp05 - read-through findings (`2da3591`)
 
-### Follow-ups created by cp01
+| id | fix | where | verified by |
+|---|---|---|---|
+| N1 | `turntable_mp4` needs `ffmpeg`; a harness rule makes any case writing `.mp4` list it in `NEEDS` | `tests/selftest.py` (`SUFFIX_NEEDS`, `harness_problems`) | harness check (red on the old table); SKIP proven with ffmpeg off `PATH` |
+| N2 | README envelope shows `level` and `elapsed_s`; `details` only inside `error` | `README.md` | `repo:docs_envelope` |
+| N3 | a tool with a `path_out` / `dir_out` parameter is never `readOnlyHint`; `qa.check` (optional `--report`) is decided like `live.validate` (T5) | `agent3d/mcp_server.py` | `repo:mcp_read_only` |
+| N4 | `export_web.py` copies `build/geneva.glb` (authoritative) to `web/model/`; the stale 279 308-byte copy is replaced | `examples/geneva/export_web.py`, `REPORT.md` | `repo:example_assets`; re-running the export reproduces `geneva_data.js`, `verify.js` and the model byte for byte |
+| N5 | `web.package` vendors only the three Draco decoder files; offline package 3.2 MB -> 2.3 MB; `stats.vendored_files` counts them | `agent3d/web.py` | `web_package_offline` |
+| N15 | `a3d list --category` is validated like `--level` (`BAD_ARGS`, valid names listed) | `agent3d/cli.py` | `list_category`, `list_bad_category` |
 
-- **T1 (B3b)** `meshio.save` still mixes the path as given for the main file with absolute sidecar paths.
-  Pick one form (relative to the caller's path) and add a case.
-- **T2 (B11)** No test covers "ffmpeg missing": the check exists but nothing proves it fires before
-  rendering. Add a case that hides ffmpeg from `PATH`.
-- **T3 (B12)** Add a changelog line for the colour change, and state in `README.md` that `look.apply`
-  writes linear factors on both back ends.
-- **T4 (B5)** `inspect_3mf` / `inspect_dae` are skipped in `--core-only` because they need `lxml` /
-  `pycollada`; CI must install `requirements.txt` fully, otherwise the new dependency path is never tested.
-- **T5** `live.validate` was left out of `READ_ONLY_TOOLS` on purpose (it has an optional report output).
-  If that changes, revisit the annotation.
+## Fixed in the cp01 follow-ups (T1-T5)
 
-### cp05 - found during the cp00 read-through, triaged but not fixed
+| id | fix | where | verified by |
+|---|---|---|---|
+| T1 (B3b) | `.gltf` / `.obj` sidecars use the same path form as `out` (relative stays relative); the harness resolves relative outputs against the case cwd | `agent3d/meshio.py` (`save`), `tests/selftest.py` (`judge`) | `rel_gltf_sidecars`, `rel_obj_sidecars` (red with the previous `meshio.py`, unchanged since `2e9a7c7`) |
+| T2 (B11) | case with ffmpeg removed from `PATH` (`path_without`: a folder of symlinks to every other executable, so bash and python stay reachable when ffmpeg sits in `/usr/bin`); asserts the error names ffmpeg, i.e. it fires before the Blender lookup | `tests/selftest.py` | `studio_mp4_no_ffmpeg` (0.2 s, needs no Blender) |
+| T3 (B12) | `CHANGELOG.md` created (output and interface changes of cp01-cp05, T1); README states that `look.apply` writes linear factors on both back ends | `CHANGELOG.md`, `README.md` | review |
+| T4 (B5) | `selftest.py --require a,b` fails the run when a listed case does not run (SKIP counts as failure); both CI jobs require `inspect_3mf,inspect_dae`, the integrations job also the ffmpeg cases | `tests/selftest.py`, `.github/workflows/selftest.yml` | `--require nosuch` exits 1; a required SKIP exits 1 |
+| T5 | no change needed: N3 turned the annotation into a rule (any file output -> not read-only), so `live.validate` and `qa.check` are covered by `repo:mcp_read_only` | - | `repo:mcp_read_only` |
 
-Each item below was re-checked against `159d605` before it was written down; the file and line are where
-the problem is. Fixable ones need the usual case/`repo_checks` entry.
+`--core-only` does **not** skip `inspect_3mf` / `inspect_dae` by itself: `lxml` and `pycollada` are core
+requirements (not in `OPTIONAL`), so the cases run whenever `setup.sh` installed them. The earlier note
+that they were skipped described a venv built before B5.
 
-- **N1** `tests/selftest.py:54` `NEEDS["turntable_mp4"] = ("osmesa",)`, but the case writes an MP4 and
-  therefore also needs `ffmpeg`. On a host with OSMesa and no ffmpeg the case FAILs instead of SKIPping.
-  Add `"ffmpeg"` to the tuple and prove the skip.
-- **N2** `README.md:111` shows the success envelope as `{ok, tool, outputs, stats, warnings, details}`, but
-  `agent3d/core.py:385` always emits `level` and `elapsed_s`, and a successful call carries no `details`.
-  Fix the example, or add `details` to the contract on purpose - not by accident.
-- **N3** `agent3d/mcp_server.py` lists `qa.check` in `READ_ONLY_TOOLS`, although `qa.check` has an optional
-  `report` output - exactly the reason T5 kept `live.validate` out. Decide both the same way.
-- **N15** `agent3d/cli.py:126` filters on `--category` without validating the value; `--level` is checked
-  against `LEVELS` a few lines earlier. `a3d list --category nosuch` returns `ok: true` and an empty list.
-  Validate and raise `BAD_ARGS`, like `--level`.
-- **N5** `agent3d/web.py:189` copies the whole `draco/gltf/` directory into `web.package`, including
-  `draco_encoder.js` (954 KB) which the viewer never loads. Copy the three decoder files instead
-  (`draco_decoder.js`, `draco_decoder.wasm`, `draco_wasm_wrapper.js`). This changes package bytes.
-- **N4** `examples/geneva/web/model/geneva.glb` (279 308 bytes) does not match
-  `examples/geneva/build/geneva.glb` (384 828 bytes), and no documented step refreshes the first one.
-  Either regenerate it in `export_web.py` or say in the example README which file is authoritative.
-
-Report-only (a decision, not a bug to fix quietly):
+## Open (report-only, a decision rather than a bug)
 
 - **N6** `img.triposr` and `ext.image_to_3d` name their timeout `timeout`; every other tool uses
   `timeout_s`. Renaming changes the public schema.
@@ -187,7 +167,6 @@ These change behaviour or are design choices; discuss before touching:
 
 - `gen.*` colour hex is written as a linear factor without sRGB conversion (`shapes.material`). Fixing it
   changes every existing asset byte.
-- `SKILL.md` web budget (500k triangles) vs `ship.check` web gate (300k).
 - `qa.check` counts unique-geometry triangles; `xr` / `ship` count per instance.
 - `blender.py` still carries an inline Blender script for `post.convert` / `post.bevel`, duplicating
   `a3d_bpy.py` import/export.

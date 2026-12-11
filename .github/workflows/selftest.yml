@@ -25,7 +25,10 @@ jobs:
       - name: Install core stack
         run: bash setup.sh
       - name: Selftest (core only)
-        run: ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --core-only --out "$RUNNER_TEMP/selftest"
+        # lxml / pycollada are core requirements (B5): their cases must run here too, never SKIP.
+        run: >-
+          ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --core-only --out "$RUNNER_TEMP/selftest"
+          --require inspect_3mf,inspect_dae
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -50,7 +53,11 @@ jobs:
       - name: Selftest (quick)
         env:
           TRIPO_API_KEY: ""
-        run: ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --out "$RUNNER_TEMP/selftest"
+        # setup.sh installs requirements.txt in full; --require fails the job if lxml / pycollada (B5) or ffmpeg
+        # went missing and their cases quietly turned into SKIP.
+        run: >-
+          ~/.cache/agent3d/venv/bin/python tests/selftest.py --quick --out "$RUNNER_TEMP/selftest"
+          --require inspect_3mf,inspect_dae,turntable_mp4,studio_mp4_no_ffmpeg
       - uses: actions/upload-artifact@v4
         if: always()
         with:

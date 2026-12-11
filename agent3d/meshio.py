@@ -94,7 +94,7 @@ def save(obj, path: str) -> list[str]:
         import json
 
         files = obj.export(file_type="gltf")
-        d = os.path.dirname(os.path.abspath(path))
+        d = os.path.dirname(path)  # sidecars in the same form as `path` (relative stays relative)
         base = os.path.splitext(os.path.basename(path))[0]
         rename = {n: f"{base}_{n}" for n in files if not n.endswith(".gltf")}  # avoid collisions in shared dirs
         sidecars = []
@@ -113,7 +113,7 @@ def save(obj, path: str) -> list[str]:
                 f.write(data)
         return [path] + sidecars  # main file first, like .obj: callers and ${id.outputs.0} take outputs[0] as the asset
     if ext == ".obj":
-        d = os.path.dirname(os.path.abspath(path))
+        d = os.path.dirname(path)
         base = os.path.splitext(os.path.basename(path))[0]
         from trimesh.exchange.obj import export_obj
 

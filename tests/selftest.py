@@ -554,6 +554,8 @@ def main():
     ap.add_argument("--core-only", action="store_true", help="also skip cases needing an optional dependency")
     ap.add_argument("--only", default="", help="run only case ids containing this substring (prerequisites are rebuilt)")
     ap.add_argument("--out", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "a3d_selftest"))
+    ap.add_argument("--require", default="", help="comma-separated case ids that must run (a SKIP counts as a failure); "
+                                                   "CI uses it so an install gap cannot hide a dependency path")
     a = ap.parse_args()
     if not os.access(A3D, os.X_OK):  # every case would die with PermissionError; say what happened instead
         print(f"{A3D} is not executable. Archives and some editors drop the bit: chmod +x bin/a3d bin/a3d-mcp",
@@ -637,6 +639,13 @@ def main():
     if uncovered and not a.only:
         print(f"FAIL coverage: tools without a selftest case: {uncovered}")
         fails += 1
+    for cid in filter(None, (x.strip() for x in a.require.split(","))):
+        if cid not in by_id:
+            print(f"FAIL require: no case '{cid}'")
+            fails += 1
+        elif ran.get(cid) not in ("PASS", "FAIL"):  # a FAIL is already counted
+            print(f"FAIL require: case '{cid}' did not run ({ran.get(cid, 'not selected')})")
+            fails += 1
     repo = {}
     if not a.only:  # launchers, shell scripts, examples, docs: what no tool case can see
         import repo_checks
