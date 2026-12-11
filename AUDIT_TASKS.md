@@ -37,6 +37,13 @@ Run the suite from an **LF checkout**. A Windows working tree mounted at `/mnt/d
 `repo:launcher_cpu_count` then fails with `set: pipefail: invalid option name` - a false alarm, not a
 regression. Clone into `/tmp` (or a WSL home directory) before verifying.
 
+Independent re-check of `5bb2ffb` (WSL2 Ubuntu 24.04, `git clone` of the checkpoint zip into the Linux
+filesystem, same venv without `lxml` / `pycollada`): all **11** `repo:*` checks PASS and core-only is
+**67 passed, 0 failed, 46 skipped** (67/46 instead of 69/44 only because `inspect_3mf` and `inspect_dae`
+skip without those two modules). The `foreign-wip-142113.patch` that came with the same checkpoint is
+already contained in this commit: `git apply --reverse --check` succeeds on it, so it must not be applied
+again.
+
 Rules for the next checkpoint:
 
 - Every fix needs a `tests/selftest.py` case that fails on the previous commit. New cases go in `NEEDS`
