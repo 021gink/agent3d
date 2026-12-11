@@ -47,16 +47,29 @@ Rules for the next checkpoint:
 Note: B12 changes the colour bytes of `look.apply` output on the trimesh backend. This is intended
 (both backends now agree) but is a visible change for anything that cached old assets.
 
+## Checkpoints seen so far
+
+- `agent3d-ckpt-20261211-111330-cp01-baseline.zip`,
+  sha256 `8f54ceaf76906362ff1299438ac69ead9780798aa4466abe6e4d0252c162173f`: a pristine clone of
+  `25c7c45` taken *before* any cp02 work. It contains **no code change**. Unpacking it and running
+  `git status` shows three modified entries - `bin/a3d`, `bin/a3d-mcp`, `integrations/install.sh` - and
+  `git diff` is mode-only (`100755 -> 100644`), because zip drops the executable bit. Do not re-apply that
+  archive on top of the repository; start from `25c7c45` and re-`chmod +x bin/a3d bin/a3d-mcp` if needed.
+
 ## Remaining work
 
 ### cp02 - setup / bin portability
 
-- **B4** `setup.sh`: `ldconfig -p | grep -q ...` and `ldd ... | grep -q ...` under `set -o pipefail`.
-  When the producer's output exceeds the pipe buffer, `grep -q` exits early, SIGPIPE kills the producer and
-  the pipeline is reported as a missing library. Capture the listing into a variable or a file first, then
-  match. Add a note in the setup output when the fallback path is used.
-- **B18** `bin/a3d`, `bin/a3d-mcp`: `$(nproc)` does not exist on macOS. Use
-  `nproc 2>/dev/null || sysctl -n hw.ncpu || echo 1`.
+- **B4** `setup.sh` line 51 (`ldconfig -p 2>/dev/null | grep -qE ...`), lines 219 and 227
+  (`ldd "$HS" 2>/dev/null | grep -q "not found"`), line 220 (`ldd "$HS" | awk ...`), all under
+  `set -euo pipefail` on line 13. When the producer's output exceeds the pipe buffer, `grep -q` exits early,
+  SIGPIPE kills the producer and the pipeline is reported as a missing library (line 51) or the warning
+  branch is skipped (219/227). Capture the listing into a variable first
+  (`LIBS_ALL="$(ldconfig -p 2>/dev/null || true)"`, then match with `[[ $LIBS_ALL == *"$lib.so"* ]]`), and do
+  the same for `ldd`. Add a note in the setup output when the fallback path is used.
+- **B18** `bin/a3d` and `bin/a3d-mcp`, both line 16:
+  `export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$(nproc)}"`. `nproc` does not exist on macOS, and `set -e`
+  makes the script abort there. Use `$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)`.
 
 ### cp03 - examples and leftovers
 
