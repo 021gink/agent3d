@@ -10,12 +10,14 @@ Stages, executed in this order when present:
   bevel      angle-limited bevel modifier with harden normals
   uv         smart-project UVs for meshes without UVs (needed for baking / texturing in engines)
   materials  procedural PBR node trees per part (edge wear, cavity dirt, noise, patterns, bump)
+  clay       one neutral material on every part (render.studio mode=clay)
   bake       bake procedural channels to images (base colour, roughness, metallic, normal) -> glTF-safe material
+  script     run a user bpy script with A3D_ARGS / A3D_RESULT
   export     write the asset (glb/gltf/fbx/usd/obj/stl/blend) without stage objects
   stage      lighting rig, world, ground (sweep/floor/shadow catcher), auto-framed camera
   render     Cycles still or turntable frames, AgX colour management, OIDN denoise
-  script     run a user bpy script with A3D_ARGS / A3D_RESULT
-  save_blend write the full .blend (asset + stage) for hand-off to a human or a Blender MCP session
+save_blend (an option, not a stage) writes the full .blend last (asset + stage) for hand-off to a human or a Blender
+MCP session.
 """
 import bpy
 import bmesh
@@ -123,6 +125,23 @@ def world_bounds(objs):
 
 # --------------------------------------------------------------------------- geometry stages
 
+def smooth_by_angle(me, angle):
+    """Smooth shading with every edge sharper than `angle` marked sharp; edges that were already sharp stay sharp."""
+    if hasattr(me, "set_sharp_from_angle"):  # Blender >= 4.1
+        attr = me.attributes.get("sharp_edge")
+        keep = [d.value for d in attr.data] if attr is not None else []
+        me.shade_smooth()
+        me.set_sharp_from_angle(angle=angle)  # resets the attribute, hence the merge below
+        if any(keep) and len(keep) == len(me.edges):
+            attr = me.attributes.get("sharp_edge") or me.attributes.new("sharp_edge", "BOOLEAN", "EDGE")
+            attr.data.foreach_set("value", [a or d.value for a, d in zip(keep, attr.data)])
+    else:  # Blender < 4.1: auto-smooth is a mesh setting
+        for p in me.polygons:
+            p.use_smooth = True
+        me.use_auto_smooth = True
+        me.auto_smooth_angle = angle
+
+
 def stage_cleanup(objs, opt):
     angle = math.radians(opt.get("smooth_angle", 30.0))
     for o in objs:
@@ -132,12 +151,7 @@ def stage_cleanup(objs, opt):
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=opt.get("weld", 1e-6))
         bm.to_mesh(me)
         bm.free()
-        try:
-            me.shade_smooth()
-            me.set_sharpness_by_angle(angle=angle, keep_sharp_edges=True)
-        except AttributeError:  # Blender < 4.1
-            for p in me.polygons:
-                p.use_smooth = True
+        smooth_by_angle(me, angle)
         if opt.get("weighted_normals", True):
             m = o.modifiers.new("a3d_weighted_normal", "WEIGHTED_NORMAL")
             m.keep_sharp = True

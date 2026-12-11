@@ -63,7 +63,7 @@ def _schema(params: list[dict]) -> dict:
 
 
 READ_ONLY_TOOLS = frozenset({
-    "look.library", "post.inspect", "qa.check", "gen.forma_spec", "xr.check", "ship.check", "ship.verify",
+    "look.library", "post.inspect", "post.features", "qa.check", "gen.forma_spec", "xr.check", "ship.check", "ship.verify",
     "tripo.plan", "tripo.balance",
 })
 

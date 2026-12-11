@@ -142,6 +142,13 @@ def look_apply(input, out, palette, materials, backend, bake, bake_size, bevel, 
     return {"outputs": outputs, "stats": stats, "warnings": warnings}
 
 
+def _hex_linear(h: str) -> list[float]:
+    """'#rrggbb' -> linear RGB. looks.py colours are sRGB and glTF factors are linear; a3d_bpy.hex_rgba does the same
+    conversion, so both back ends write the same factor for the same preset (trimesh keeps factors as 8-bit, so to 1/255)."""
+    srgb = (int(h[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    return [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb]
+
+
 def _apply_trimesh(input, out, table, warnings):
     import trimesh
 
@@ -156,12 +163,11 @@ def _apply_trimesh(input, out, table, warnings):
         g = scene.geometry[gname]
         if not isinstance(g, trimesh.Trimesh):
             continue
-        rgb = [int(spec["base_color"][i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        rgb = _hex_linear(spec["base_color"])
         kw = dict(name=spec.get("name", "mat"), baseColorFactor=rgb + [1.0 - 0.6 * float(spec.get("transmission", 0))],
                   metallicFactor=float(spec.get("metallic", 0)), roughnessFactor=float(spec.get("roughness", 0.5)))
         if spec.get("emissive"):
-            em = [int(spec["emissive"][i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
-            kw["emissiveFactor"] = em
+            kw["emissiveFactor"] = _hex_linear(spec["emissive"])
         if spec.get("transmission", 0) > 0:
             kw["alphaMode"] = "BLEND"
         g.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(**kw))
@@ -249,6 +255,8 @@ def render_studio(input, out, rig, palette, materials, mode, width, height, samp
         raise ToolError("BAD_ARGS", "turntable (frames > 1) needs .mp4 or .gif out")
     if frames <= 1 and ext != ".png":
         raise ToolError("BAD_ARGS", "still render needs .png out (or set frames > 1 for .mp4/.gif)")
+    if ext == ".mp4" and not shutil.which("ffmpeg"):  # check before spending minutes path-tracing every frame
+        raise ToolError("DEPENDENCY_MISSING", "ffmpeg not found", hint="use .gif output")
     r = _resolved_rig(rig, ground, background)
     stages = ["cleanup"] + (["bevel"] if bevel > 0 else [])
     table = None

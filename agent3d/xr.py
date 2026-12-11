@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 
 from .core import P, ToolError, tool
+from .live import CLI_REQUIRES
 
 # Mirrors CANONICAL_XR_KEYS in google/three-live three-live/src/xr-trait-schema.ts (v1.5.1).
 CANONICAL_XR_KEYS = frozenset({
@@ -282,7 +283,7 @@ def xr_check(input, preset, tri_budget, max_texture_px, min_size_m, max_size_m, 
               P("timeout_s", "float", 300.0, min=1, max=3600)],
       limits=["Quick Look honours geometry, PBR materials and skeletal/transform animation; extras.xr traits are carried "
               "for three-live's RealityKit runtime only."],
-      requires=["three-live CLI v1.5.1 (setup.sh --with-live)"])
+      requires=[CLI_REQUIRES])
 def xr_usdz(input, out, preset, force, timeout_s):
     from . import glbio, live
 

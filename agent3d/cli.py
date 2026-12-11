@@ -92,6 +92,7 @@ def _emit(obj: dict, real_stdout_fd: int) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    cmd = argv[0] if argv else None  # bound before the try: the generic handler below reports it
     sys.stdout.flush()
     real_stdout = os.dup(1)
     os.dup2(2, 1)  # everything printed during execution goes to stderr
@@ -148,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CODES[e.code]
     except Exception as e:  # importing a tool module can fail on a missing dependency: keep the JSON contract
         _emit({"ok": False, "tool": cmd, "error": {"code": "INTERNAL", "message": f"{type(e).__name__}: {e}",
-                                                   "hint": "run `a3d sys.doctor` to see which dependencies are missing"}},
+                                                   "hint": "run `a3d sys.doctor` to see which dependencies are missing",
+                                                   "details": {}}},
               real_stdout)
         return EXIT_CODES["INTERNAL"]
     finally:

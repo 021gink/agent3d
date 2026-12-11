@@ -14,6 +14,8 @@ venv/
 # Local environment
 .env
 *.log
+# tripo-cli records its last task in the directory it is run from
+.tripo/
 
 # OS
 .DS_Store

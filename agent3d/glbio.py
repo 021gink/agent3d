@@ -1,13 +1,12 @@
 """Lossless GLB container access.
 
 trimesh re-encodes geometry and drops what it does not model (skins, animations, extensions, extras). Tools that only
-annotate or measure an asset (xr.traits, qa.spatial, render.sheet scaling, ship.bundle) therefore patch the JSON chunk
-directly and leave the binary payload byte-identical.
+annotate or measure an asset (xr.traits, xr.check, xr.usdz, ship.check, ship.bundle, the GLB checks of live.compile and
+tripo.*) therefore read or patch the JSON chunk directly and leave the binary payload byte-identical.
 """
 from __future__ import annotations
 
 import base64
-import copy
 import io
 import json
 import os
@@ -325,19 +324,3 @@ def problems(doc: dict, blob: bytes | None) -> list[str]:
     if missing:
         out.append(f"extensionsRequired not listed in extensionsUsed: {missing}")
     return out
-
-
-def with_root_scale(doc: dict, k: float) -> dict:
-    """Copy of the document whose scene is wrapped in one node scaled by k (geometry and buffers untouched)."""
-    d = copy.deepcopy(doc)
-    nodes = d.setdefault("nodes", [])
-    roots = scene_roots(d)
-    nodes.append({"name": "a3d_render_scale", "scale": [k, k, k], "children": roots})
-    scenes = d.setdefault("scenes", [])
-    si = d.get("scene", 0)
-    if scenes and isinstance(si, int) and 0 <= si < len(scenes):
-        scenes[si]["nodes"] = [len(nodes) - 1]
-    else:
-        scenes.append({"nodes": [len(nodes) - 1]})
-        d["scene"] = len(scenes) - 1
-    return d

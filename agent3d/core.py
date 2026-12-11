@@ -78,8 +78,9 @@ def workspace_roots() -> list[str]:
 def check_workspace(path: str, what: str = "path") -> None:
     """Refuse a path that resolves (symlinks followed) outside A3D_WORKSPACE. No-op when the variable is unset.
 
-    Typed path parameters are checked by coerce(). A tool that reads a path out of a JSON spec instead (gen.scene
-    file sources, gen.voxel mesh leaves, video.sfm input) must call this itself before touching the file.
+    Typed path parameters are checked by coerce(). A tool that reads a path out of a JSON spec instead (gen.csg and
+    gen.voxel mesh leaves, gen.scene file sources, ship.bundle files, video.sfm input) must call this itself before
+    touching the file.
     """
     roots = workspace_roots()
     if not roots:
@@ -319,7 +320,6 @@ def tool(name: str, *, level: str, summary: str, params: list[P], limits: list[s
     return deco
 
 
-INTEGRATION_MODULES = ("live", "xr", "tripo", "ship")
 _loaded = False
 
 
@@ -328,16 +328,8 @@ def _load_all() -> None:
     global _loaded
     if _loaded:
         return
-    import importlib
-
     from . import (gen_basic, gen_hardsurface, gen_scene, gen_forma, gen_voxel, post, render, img2d, img_triposr,  # noqa: F401
-                   video, external, doctor, lookdev, web, qa, pipeline)
-    here = os.path.dirname(os.path.abspath(__file__))
-    for mod in INTEGRATION_MODULES:
-        # Integration modules land one at a time; a module whose file is absent is skipped, but any error raised while
-        # importing a module that does exist is a real bug and propagates.
-        if os.path.isfile(os.path.join(here, f"{mod}.py")):
-            importlib.import_module(f".{mod}", __package__)
+                   video, external, doctor, lookdev, web, qa, pipeline, live, xr, tripo, ship)
     _loaded = True
 
 

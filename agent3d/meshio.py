@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-from .core import ToolError
+from .core import SETUP_SH, ToolError
 
 TRIMESH_WRITE = {".glb", ".gltf", ".obj", ".stl", ".ply", ".off"}
 BLENDER_WRITE = {".fbx", ".usd", ".usda", ".usdc", ".usdz", ".blend", ".abc"}
@@ -26,6 +26,9 @@ def load_any(path: str):
         raise ToolError("INPUT_INVALID", f"unsupported input format {ext}", hint=f"supported: {sorted(READ)}; use post.convert via Blender for others")
     try:
         obj = trimesh.load(path, process=False)
+    except ImportError as e:  # trimesh imports its .3mf (lxml) and .dae (pycollada) readers lazily
+        raise ToolError("DEPENDENCY_MISSING", f"reading {ext} needs a python module that is not installed: {e}",
+                        hint=f"run bash {SETUP_SH} (requirements.txt lists lxml and pycollada)")
     except Exception as e:
         raise ToolError("INPUT_INVALID", f"failed to parse {path}: {e}")
     return obj
@@ -94,7 +97,7 @@ def save(obj, path: str) -> list[str]:
         d = os.path.dirname(os.path.abspath(path))
         base = os.path.splitext(os.path.basename(path))[0]
         rename = {n: f"{base}_{n}" for n in files if not n.endswith(".gltf")}  # avoid collisions in shared dirs
-        written = []
+        sidecars = []
         for name, data in files.items():
             if name.endswith(".gltf"):
                 doc = json.loads(data)
@@ -105,10 +108,10 @@ def save(obj, path: str) -> list[str]:
                 target, data = path, json.dumps(doc).encode()
             else:
                 target = os.path.join(d, rename[name])
+                sidecars.append(target)
             with open(target, "wb") as f:
                 f.write(data)
-            written.append(target)
-        return written
+        return [path] + sidecars  # main file first, like .obj: callers and ${id.outputs.0} take outputs[0] as the asset
     if ext == ".obj":
         d = os.path.dirname(os.path.abspath(path))
         base = os.path.splitext(os.path.basename(path))[0]
@@ -133,8 +136,9 @@ def edges_info(mesh) -> tuple[int, int]:
     """(boundary_edges, nonmanifold_edges) computed from face adjacency counts."""
     if len(mesh.faces) == 0:
         return 0, 0
-    e = np.sort(mesh.edges, axis=1)
-    _, counts = np.unique(e, axis=0, return_counts=True)
+    e = np.sort(mesh.edges, axis=1).astype(np.int64)
+    # One int64 key per undirected edge: a 1-D unique is ~10x faster than a row-wise unique on (3F, 2).
+    _, counts = np.unique(e[:, 0] * (int(e[:, 1].max()) + 1) + e[:, 1], return_counts=True)
     return int((counts == 1).sum()), int((counts > 2).sum())
 
 

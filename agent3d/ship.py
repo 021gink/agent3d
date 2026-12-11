@@ -7,13 +7,12 @@ ship.verify  re-hash a bundle against its manifest (detects truncated, edited, m
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
 import time
 
-from .core import VERSION, P, ToolError, check_workspace, tool, write_atomic
+from .core import VERSION, P, ToolError, check_workspace, sha256_file, tool, write_atomic
 
 SHIP_PRESETS = {
     "web": {"tri_budget": 300_000, "max_texture_px": 4096, "min_size_m": 0.001, "max_size_m": 1000.0, "max_mb": 20.0},
@@ -22,14 +21,6 @@ SHIP_PRESETS = {
 }
 MANIFEST = "manifest.json"
 MANIFEST_SCHEMA = "agent3d.bundle/1"
-
-
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def gate(path: str, preset: str, require_traits: bool = False) -> dict:

@@ -220,7 +220,7 @@ def voxel_remesh(mesh, resolution: int):
       summary="Make a mesh watertight. method=fill closes holes topologically (keeps detail, may fail); method=voxel remeshes via voxelization + marching cubes (always watertight, loses detail below resolution); auto tries fill then voxel.",
       requires=["trimesh", "pymeshlab", "scikit-image", "scipy"],
       limits=["voxel: features thinner than ~2 voxels vanish or fuse; sharp edges are rounded; open surfaces (planes, single-sided cloth) get thickened into slabs or vanish.",
-              "voxel memory ~ resolution^3 bytes * 8; resolution capped at 384.",
+              "voxel memory ~ 12 bytes x resolution^3 (~0.7 GB at the 384 cap); refused when that exceeds 60% of free RAM.",
               "Appearance is transferred by nearest-vertex color; textures become vertex colors."],
       params=[IN, OUT, P("method", "str", "auto", choices=["auto", "fill", "voxel"]),
               P("resolution", "int", 160, min=16, max=384, help="voxel grid size along the longest axis"),

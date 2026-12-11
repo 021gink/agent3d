@@ -9,7 +9,8 @@ import shutil
 from .core import P, available_ram_mb, cache_dir, tool
 
 MODULES = ["numpy", "scipy", "trimesh", "manifold3d", "pymeshlab", "fast_simplification", "open3d", "cv2", "PIL",
-           "skimage", "shapely", "pycolmap", "pyrender", "OpenGL", "rembg", "onnxruntime", "torch", "transformers", "picopie"]
+           "skimage", "shapely", "pycolmap", "pyrender", "OpenGL", "rembg", "onnxruntime", "torch", "transformers", "picopie",
+           "lxml", "collada"]  # the last two: trimesh's .3mf / .dae readers
 
 TOOL_NEEDS = {
     "gen.primitive": ["manifold3d", "trimesh"],
@@ -87,7 +88,8 @@ def _osmesa_ok():
 
 @tool("sys.doctor", level="stable",
       summary="Probe the environment: hardware, importable modules (+versions), offscreen GL, ffmpeg, Blender, model weights, external API keys (presence only). Run first in a new sandbox.",
-      params=[P("render_check", "bool", True, help="try a 32px OSMesa render")])
+      params=[P("render_check", "bool", True,
+                help="try a 32px OSMesa render; false leaves capabilities.osmesa and the tools that need it null (not probed)")])
 def doctor(render_check):
     from .blender import find_blender
     from .gen_forma import FORMA_VERSION, forma_version
@@ -129,8 +131,18 @@ def doctor(render_check):
         pass
     have = {k: bool(v) for k, v in mods.items() if not k.endswith("_error")}
     have.update({k: bool(v) for k, v in caps.items()})
-    ready = {t: all(have.get(n, False) for n in needs) for t, needs in TOOL_NEEDS.items()}
-    w = [f"{t}: unavailable (needs {', '.join(n for n in needs if not have.get(n))})" for t, needs in TOOL_NEEDS.items() if not ready[t]]
+    unprobed = set() if render_check else {"osmesa"}  # skipped is not the same as missing
+
+    def _ready(needs):
+        if not all(have.get(n, False) for n in needs if n not in unprobed):
+            return False
+        return None if unprobed.intersection(needs) else True
+
+    ready = {t: _ready(needs) for t, needs in TOOL_NEEDS.items()}
+    w = [f"{t}: unavailable (needs {', '.join(n for n in needs if not have.get(n) and n not in unprobed)})"
+         for t, needs in TOOL_NEEDS.items() if ready[t] is False]
+    if unknown := sorted(t for t, r in ready.items() if r is None):
+        w.append(f"render_check=false: {sorted(unprobed)} not probed, tools_ready is null (unknown) for {unknown}")
     if caps["forma"] and caps["forma"] != FORMA_VERSION:
         w.append(f"forma {caps['forma']} != pinned {FORMA_VERSION}: Forma-Pipe syntax may differ from gen.forma_spec docs")
     from .core import REGISTRY

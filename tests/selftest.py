@@ -44,6 +44,7 @@ NEEDS = {
     **{c: ("three_live",) for c in LIVE_CASES},
     **{c: ("tripo",) for c in TRIPO_CASES},
     "look_blender": ("blender",), "studio": ("blender",), "studio_turntable_gif": ("blender",), "blender_script": ("blender",),
+    "look_blender_flat": ("blender",), "inspect_3mf": ("lxml",), "inspect_dae": ("collada",),
     "web_render": ("web",),
     "forma_flange": ("forma",), "forma_flange_repeat": ("forma",), "forma_step": ("forma",),
     "forma_ply_via_glb": ("forma",), "forma_strict_fail": ("forma",), "forma_syntax_err": ("forma",),
@@ -57,6 +58,8 @@ NEEDS = {
 # Which arg names name an output vs an input file; used to rebuild missing prerequisites for --only.
 OUT_KEYS = ("out", "render", "draw", "out_dir")
 IN_KEYS = ("input", "script_file", "allow_import_dir")
+# Extra environment variables for single cases (case id -> {NAME: value}); filled by cases().
+CASE_ENV: dict[str, dict[str, str]] = {}
 
 
 TL_SCENE = """\
@@ -74,14 +77,14 @@ scene.add(base);
 """
 
 
-def a3d(tool, args: dict, timeout=900):
+def a3d(tool, args: dict, timeout=900, extra_env=None, cwd=None):
     argv = [A3D, tool]
     for k, v in args.items():
         argv += [f"--{k}", v if isinstance(v, str) else json.dumps(v)]
-    env = dict(os.environ)
+    env = {**os.environ, **(extra_env or {})}
     env.pop("FAL_KEY", None) if tool == "ext.image_to_3d" else None
     t0 = time.monotonic()
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
     try:
         res = json.loads(p.stdout)
     except json.JSONDecodeError:
@@ -105,6 +108,16 @@ def wt(res):
 
 def close(a, b, rel, what):
     assert abs(a - b) <= rel * abs(b), f"{what}: {a} vs expected {b} (+-{rel:.0%})"
+
+
+def glb_look(path):
+    """(baseColorFactor of material 0, NORMAL array of primitive 0 or None), read straight from the GLB chunks."""
+    from agent3d import glbio
+
+    doc, blob = glbio.read_glb(path)
+    normal = doc["meshes"][0]["primitives"][0]["attributes"].get("NORMAL")
+    return (doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"],
+            None if normal is None else glbio.read_accessor(doc, blob, normal))
 
 
 def make_assets(d):
@@ -144,6 +157,19 @@ def make_assets(d):
     pc = trimesh.PointCloud(tmp.sample(4000, return_index=False) if hasattr(tmp, "sample") else tmp.vertices)
     pc.export(os.path.join(d, "points.ply"))
 
+    # Workspace-jail fixtures: one manifold mesh inside the jail directory, one outside it.
+    os.makedirs(os.path.join(d, "jail"), exist_ok=True)
+    tmp.export(os.path.join(d, "jail", "inside.glb"))
+    tmp.export(os.path.join(d, "outside_jail.glb"))
+    # .3mf / .dae are read through lxml / pycollada; without them the inspect_3mf / inspect_dae cases are SKIP (NEEDS).
+    for kind in ("3mf", "dae"):
+        try:
+            data = tmp.export(file_type=kind)
+        except ImportError:
+            continue
+        with open(os.path.join(d, f"box.{kind}"), "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+
     # qa.check fixture: a base resting on y=0, a lid touching it, and a Z-axis screw (r=0.03)
     # centred at y=0.8 -> lowest point 0.77 above ground, 0.32 above the lid top (0.45).
     base = trimesh.creation.box((1.0, 0.4, 0.6))
@@ -181,6 +207,10 @@ def cases(o, quick):
 
     # ---------------- sys
     add("doctor", "sys.doctor", {}, None, lambda r: r["stats"]["capabilities"])
+    add("doctor_unprobed", "sys.doctor", {"render_check": "false"}, None,
+        lambda r: assert_(r["stats"]["capabilities"]["osmesa"] is None
+                          and not any("osmesa" in w and "unavailable" in w for w in r["warnings"]),
+                          "render_check=false: OSMesa is unknown, not reported missing"))
 
     # ---------------- gen (manifold3d)
     add("primitive_box", "gen.primitive", {"shape": "rounded_box", "size": "1,0.5,0.8", "bevel": 0.05, "out": j("rbox.glb")}, None, wt)
@@ -190,6 +220,13 @@ def cases(o, quick):
     csg = {"op": "difference", "children": [{"prim": "box", "size": [1, 1, 1]}, {"prim": "cylinder", "radius": 0.3, "height": 2}]}
     add("csg", "gen.csg", {"tree": csg, "out": j("csg.glb")}, None, wt)
     add("csg_repeat", "gen.csg", {"tree": csg, "out": j("csg2.glb")}, None, wt)
+    add("primitive_gltf", "gen.primitive", {"shape": "box", "out": j("box.gltf")}, None,
+        lambda r: assert_(r["outputs"][0].endswith(".gltf") and len(r["outputs"]) > 1, f"main file first, then sidecars: {r['outputs']}"))
+    # A path inside a JSON spec is not a typed path parameter: the tool itself has to keep it inside A3D_WORKSPACE.
+    jail = {"A3D_WORKSPACE": j("jail")}
+    CASE_ENV.update(csg_mesh_jail_ok=jail, csg_mesh_jail=jail)
+    add("csg_mesh_jail_ok", "gen.csg", {"tree": {"mesh": j("jail", "inside.glb")}, "out": j("jail", "leaf.glb")}, None, wt)
+    add("csg_mesh_jail", "gen.csg", {"tree": {"mesh": j("outside_jail.glb")}, "out": j("jail", "x.glb")}, "BAD_ARGS", None)
     add("extrude", "gen.extrude", {"polygon": [[0, 0], [1, 0], [1, 1], [0.5, 1.5], [0, 1]], "height": 0.2, "edge": "chamfer",
                                    "edge_size": 0.02, "out": j("extrude.stl")}, None, wt)
     add("hardsurface_gear", "gen.hardsurface", {"preset": "gear", "out": j("gear.glb")}, None, wt)
@@ -233,6 +270,8 @@ def cases(o, quick):
 
     # ---------------- post
     add("inspect", "post.inspect", {"input": j("torus.glb")}, None, None)
+    add("inspect_3mf", "post.inspect", {"input": j("box.3mf")}, None, lambda r: assert_(r["stats"]["faces"] == 12, "3MF box read back"))
+    add("inspect_dae", "post.inspect", {"input": j("box.dae")}, None, lambda r: assert_(r["stats"]["faces"] == 12, "COLLADA box read back"))
     add("features", "post.features", {"input": j("flange.glb"), "unit": "mm"}, None,
         lambda r: assert_(sorted(round(c["diameter"]) for c in r["stats"]["features"]["cylinders"]) == [6, 6, 6, 6, 20], "bores 4x6 + 20 mm"))
     add("repair", "post.repair", {"input": j("open_cap.stl"), "out": j("repaired.glb")}, None, None)
@@ -266,6 +305,14 @@ def cases(o, quick):
     add("look_blender", "look.apply", {"input": j("gear.glb"), "out": j("gear_look.glb"), "palette": "industrial",
                                        "bake_size": 256, "bevel": 0.004}, None,
         lambda r: assert_(r["stats"]["baked"] and r["stats"]["uv_unwrapped"], "procedural channels baked + UVs"))
+    # looks.py colours are sRGB hex and glTF factors are linear: both back ends write the same factor (#808080 -> 0.216).
+    grey = {"input": j("cube.glb"), "palette": "none", "materials": {"*": "#808080"}}
+    add("look_trimesh_linear", "look.apply", {**grey, "out": j("cube_grey_tm.glb"), "backend": "trimesh"}, None,
+        lambda r: close(glb_look(r["outputs"][0])[0][0], 0.2159, 0.02, "trimesh backend base colour factor"))
+    add("look_blender_flat", "look.apply", {**grey, "out": j("cube_grey_bl.glb"), "backend": "blender", "bake": "false"}, None,
+        lambda r: (close(glb_look(r["outputs"][0])[0][0], 0.2159, 0.02, "Blender backend base colour factor"),
+                   assert_(float(abs(glb_look(r["outputs"][0])[1]).max(axis=1).min()) > 0.999,
+                           "a cube keeps flat faces: its 90-degree edges are sharper than smooth_angle")))
     add("look_bad_palette", "look.apply", {"input": j("gear.glb"), "out": j("x.glb"), "palette": "neon"}, "BAD_ARGS", None)
     add("look_bad_material", "look.apply", {"input": j("gear.glb"), "out": j("x.glb"), "materials": {"*": "unobtainium"},
                                             "backend": "trimesh"}, "BAD_ARGS", None)
@@ -456,6 +503,7 @@ def main():
     ap.add_argument("--only", default="", help="run only case ids containing this substring (prerequisites are rebuilt)")
     ap.add_argument("--out", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "a3d_selftest"))
     a = ap.parse_args()
+    a.out = os.path.abspath(a.out)  # the CLI processes below do not run in this process's working directory
     os.makedirs(a.out, exist_ok=True)
     make_assets(a.out)
     _mock = start_tripo_mock(a.out)  # daemon thread; lives until the process exits
@@ -499,7 +547,9 @@ def main():
                                    "skipped_because": [f"prerequisite case '{pid}' did not produce {b}"]})
                     print(f"SKIP {cid:24s} {tool:20s} {'':7s}  prerequisite '{pid}' unavailable", flush=True)
                     return "SKIP"
-        rc, res, dt = a3d(tool, args)
+        # cwd = <out>: whatever a back-end CLI drops into its working directory (tripo-cli writes .tripo/context.json)
+        # stays with the other test artifacts instead of landing in the repository.
+        rc, res, dt = a3d(tool, args, extra_env=CASE_ENV.get(cid), cwd=a.out)
         problems = judge(cid, tool, expect, check, rc, res)
         status = "PASS" if not problems else "FAIL"
         ran[cid] = status

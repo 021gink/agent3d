@@ -13,6 +13,9 @@ networkx==3.6.1
 shapely==2.2.0
 mapbox-earcut==2.1.0
 rtree==1.4.1
+# trimesh reads .3mf through lxml and .dae through pycollada (both formats are accepted as tool inputs).
+lxml==6.2.1
+pycollada==0.9.3
 pycolmap==4.2.1
 pyrender==0.1.18
 # pyrender 0.1.18 pins pyglet==1.4.0b1, a pre-release: resolvers refuse it unless it is requested explicitly.

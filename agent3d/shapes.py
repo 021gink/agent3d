@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 
-from .core import ToolError, parse_color
+from .core import ToolError, check_workspace, parse_color
 
 MAX_NODES = 2000
 MAX_SEGMENTS = 256
@@ -288,6 +288,7 @@ def build_node(node, depth=0, counter=None, base_dir="."):
         from .meshio import load_mesh, to_manifold
 
         p = node["mesh"] if os.path.isabs(node["mesh"]) else os.path.join(base_dir, node["mesh"])
+        check_workspace(p, "CSG mesh leaf")  # a path inside the tree bypasses the typed-parameter check
         if not os.path.isfile(p):
             raise ToolError("INPUT_NOT_FOUND", f"CSG mesh not found: {p}")
         man = to_manifold(load_mesh(p))

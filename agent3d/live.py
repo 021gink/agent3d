@@ -22,6 +22,7 @@ MODEL_EXT = (".glb",)
 SEVERITIES = ("error", "warning", "info")
 MAX_DIAGNOSTICS = 200
 INSTALL_HINT = f"run bash {SETUP_SH} --with-live, or set A3D_THREE_LIVE=/path/to/three-live-cli"
+CLI_REQUIRES = f"three-live CLI v{THREE_LIVE_VERSION} (setup.sh --with-live)"
 
 
 def cached_cli_path() -> str:
@@ -110,7 +111,7 @@ def validate_script(path: str, timeout_s: float = 120.0) -> dict:
               P("timeout_s", "float", 120.0, min=1, max=3600)],
       limits=["Input must be a scene script, not a GLB: three-live validates the source it compiles.",
               "Diagnostics are capped at 200 in the result; write --out for the complete report."],
-      requires=["three-live CLI v1.5.1 (setup.sh --with-live)"])
+      requires=[CLI_REQUIRES])
 def live_validate(input, fail_on, out, timeout_s):
     check_ext(input, SCRIPT_EXT, "input")
     report = validate_script(input, timeout_s)
@@ -198,7 +199,7 @@ def usdz_stats(path: str) -> dict:
               P("timeout_s", "float", 300.0, min=1, max=3600)],
       limits=["GLB -> GLB is rejected (nothing to compile); use post.convert to re-export.",
               "userData.xr / userData.interactivity become glTF extras / KHR_interactivity; Quick Look ignores most of them in USDZ."],
-      requires=["three-live CLI v1.5.1 (setup.sh --with-live)"])
+      requires=[CLI_REQUIRES])
 def live_compile(input, out, validate, timeout_s):
     in_ext = check_ext(input, SCRIPT_EXT + MODEL_EXT, "input")
     fmt = check_ext(out, (".glb", ".usdz"), "out")[1:]
@@ -269,7 +270,7 @@ def _image_size(path: str) -> list[int] | None:
               P("timeout_s", "float", 300.0, min=1, max=3600)],
       limits=["Observed: trimesh-exported textures / vertex colours render white; base-colour factors are honoured.",
               "--reference forces a single camera view; silhouette metrics are unreliable for line-art references (see guidance)."],
-      requires=["three-live CLI v1.5.1 (setup.sh --with-live)"])
+      requires=[CLI_REQUIRES])
 def live_render(input, out, view, width, height, grid, annotations, turntable, frames, duration, trigger_select,
                 reference, timeout_s):
     check_ext(input, SCRIPT_EXT + MODEL_EXT, "input")
@@ -332,7 +333,7 @@ def _check_actions(actions) -> list:
               P("expect_events", "json", None, help='events that must fire, e.g. ["select:lid", "onSelect:toggleTransform:lid"]'),
               P("timeout_s", "float", 300.0, min=1, max=3600)],
       limits=["Deterministic 60 Hz stepping; no physics engine beyond three-live's built-in grounding/explode model."],
-      requires=["three-live CLI v1.5.1 (setup.sh --with-live)"])
+      requires=[CLI_REQUIRES])
 def live_sim(input, duration, actions, snapshot_frames, out_strip, out, expect_events, timeout_s):
     check_ext(input, SCRIPT_EXT + MODEL_EXT, "input")
     actions = _check_actions(actions)
