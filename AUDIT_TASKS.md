@@ -25,6 +25,16 @@ Both runs end with `PASS determinism ...` and one `PASS repo:<check>` line per r
 Blender, three-live, tripo-cli, forma, OSMesa, web or torch is skipped by design when it is missing
 (`NEEDS` in `tests/selftest.py`). A failure here is a regression; do not proceed until it is green.
 
+Independent re-check of cp02 (WSL2 Ubuntu 24.04, `git clone` of `159d605` into the Linux filesystem, venv
+without `lxml` / `pycollada`): `tests/repo_checks.py` **PASS, PASS**; core-only **62 passed, 0 failed,
+45 skipped** (62/45 rather than 64/43 only because those two modules are absent). Copying the same
+`repo_checks.py` onto `8a1edd7` reports all 5 pipeline sites and `nproc: command not found` in both
+launchers, so the new checks are red on the old commit as required.
+
+Run the suite from an **LF checkout**. A Windows working tree mounted at `/mnt/d` is CRLF, and
+`repo:launcher_cpu_count` then fails with `set: pipefail: invalid option name` - a false alarm, not a
+regression. Clone into `/tmp` (or a WSL home directory) before verifying.
+
 Rules for the next checkpoint:
 
 - Every fix needs a `tests/selftest.py` case that fails on the previous commit. New cases go in `NEEDS`
@@ -87,8 +97,16 @@ Measured before the fix, because two of the original descriptions were off:
   `git status` shows three modified entries - `bin/a3d`, `bin/a3d-mcp`, `integrations/install.sh` - and
   `git diff` is mode-only (`100755 -> 100644`), because zip drops the executable bit. Do not re-apply that
   archive on top of the repository; start from `25c7c45` and re-`chmod +x bin/a3d bin/a3d-mcp` if needed.
+- `agent3d-ckpt-20261211-120530-cp00-pristine.zip`, sha256 `0306441e...`: pristine clone of `8a1edd7`,
+  reference only, not applied.
+- `agent3d-ckpt-20261211-122744-cp02-setup-bin.zip`, sha256 `b1bd0e76...`: commit `159d605`, the cp02 work
+  described below. Applied upstream on 2026-12-11. Unpacking it with `Expand-Archive` / `python -m zipfile`
+  again drops the executable bit on the three scripts; `git diff --summary` shows mode-only changes, and
+  `git checkout -- bin integrations` restores them. Use `unzip` (Info-ZIP) to keep the bits.
 
 ## Remaining work
+
+Order: cp03 -> cp04 -> cp05 (new findings) -> the cp01 follow-ups T1-T5. Each group is a separate commit.
 
 ### cp03 - examples and leftovers
 
@@ -129,6 +147,39 @@ Measured before the fix, because two of the original descriptions were off:
   `pycollada`; CI must install `requirements.txt` fully, otherwise the new dependency path is never tested.
 - **T5** `live.validate` was left out of `READ_ONLY_TOOLS` on purpose (it has an optional report output).
   If that changes, revisit the annotation.
+
+### cp05 - found during the cp00 read-through, triaged but not fixed
+
+Each item below was re-checked against `159d605` before it was written down; the file and line are where
+the problem is. Fixable ones need the usual case/`repo_checks` entry.
+
+- **N1** `tests/selftest.py:54` `NEEDS["turntable_mp4"] = ("osmesa",)`, but the case writes an MP4 and
+  therefore also needs `ffmpeg`. On a host with OSMesa and no ffmpeg the case FAILs instead of SKIPping.
+  Add `"ffmpeg"` to the tuple and prove the skip.
+- **N2** `README.md:111` shows the success envelope as `{ok, tool, outputs, stats, warnings, details}`, but
+  `agent3d/core.py:385` always emits `level` and `elapsed_s`, and a successful call carries no `details`.
+  Fix the example, or add `details` to the contract on purpose - not by accident.
+- **N3** `agent3d/mcp_server.py` lists `qa.check` in `READ_ONLY_TOOLS`, although `qa.check` has an optional
+  `report` output - exactly the reason T5 kept `live.validate` out. Decide both the same way.
+- **N15** `agent3d/cli.py:126` filters on `--category` without validating the value; `--level` is checked
+  against `LEVELS` a few lines earlier. `a3d list --category nosuch` returns `ok: true` and an empty list.
+  Validate and raise `BAD_ARGS`, like `--level`.
+- **N5** `agent3d/web.py:189` copies the whole `draco/gltf/` directory into `web.package`, including
+  `draco_encoder.js` (954 KB) which the viewer never loads. Copy the three decoder files instead
+  (`draco_decoder.js`, `draco_decoder.wasm`, `draco_wasm_wrapper.js`). This changes package bytes.
+- **N4** `examples/geneva/web/model/geneva.glb` (279 308 bytes) does not match
+  `examples/geneva/build/geneva.glb` (384 828 bytes), and no documented step refreshes the first one.
+  Either regenerate it in `export_web.py` or say in the example README which file is authoritative.
+
+Report-only (a decision, not a bug to fix quietly):
+
+- **N6** `img.triposr` and `ext.image_to_3d` name their timeout `timeout`; every other tool uses
+  `timeout_s`. Renaming changes the public schema.
+- **N7** `setup.sh` picks the forma asset from `uname -m` alone, so an x86_64 Mac requests
+  `forma-linux-x86_64-musl.tar.gz`; the download fails and the script prints the workaround. Cosmetic
+  unless macOS matters.
+- **N8** `examples/deepseek/web/main.js` `?free` mode rewrites the camera every frame, so OrbitControls has
+  no effect there.
 
 ## Report-only (decided, but not to be "fixed" silently)
 
