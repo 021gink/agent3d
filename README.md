@@ -130,6 +130,7 @@ Failures return `{"ok": false, "tool": "...", "error": {"code": "...", "message"
 | `tripo.*` | Tripo cloud text/image -> 3D via the official CLI: free dry-run plans with credit estimate, `max_credits` guard, journaled submit/watch/download, resume |
 | `ship.*` | delivery gate (web / mobile / xr), bundle with `manifest.json` (bytes + SHA-256, gate verdicts), bundle verification |
 | `img.*` | silhouette extrusion, relief, image-to-3D |
+| `ext.*` | hosted image-to-3D (TRELLIS on fal.ai, needs `FAL_KEY`); returns `EXTERNAL_UNAVAILABLE` without it |
 | `video.*` | sharp frame extraction, structure-from-motion |
 | `sys.*` | environment doctor |
 

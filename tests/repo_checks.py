@@ -249,6 +249,49 @@ def check_unused_imports() -> list[str]:
     return problems
 
 
+# --------------------------------------------------------------------------- documentation
+
+def _registry():
+    """(tools from agent3d.core.list_tools(), agent3d.ship) or Skip on an interpreter without the toolkit deps."""
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    try:
+        from agent3d import ship
+        from agent3d.core import list_tools
+
+        return list_tools(), ship  # list_tools() imports every tool module (numpy, trimesh, ...)
+    except ImportError as e:
+        raise Skip(f"needs the toolkit venv ({e})") from None
+
+
+def check_docs_registry() -> list[str]:
+    """README groups, references/pipeline.md and SKILL.md budgets agree with the tool registry and ship gates."""
+    tools, ship = _registry()
+    problems = []
+    readme, pipeline, skill = read("README.md"), read("skills/agent3d/references/pipeline.md"), read("skills/agent3d/SKILL.md")
+    groups = re.search(r"^## Tool groups\n(.*?)^## ", readme, re.S | re.M)
+    rows = set(re.findall(r"^\| `([a-z0-9]+)\.\*` \|", groups.group(1) if groups else "", re.M))
+    for cat in sorted({t["name"].split(".")[0] for t in tools}):
+        if cat not in rows:
+            problems.append(f"README.md: tool group `{cat}.*` has no row in '## Tool groups'")
+    for cat in sorted(rows - {t["name"].split(".")[0] for t in tools}):
+        problems.append(f"README.md: row `{cat}.*` names a group with no registered tool")
+    listed = set(re.findall(r"`([a-z0-9]+\.[a-z0-9_]+)`", pipeline))
+    for t in tools:
+        if t["name"] not in listed:
+            problems.append(f"skills/agent3d/references/pipeline.md: {t['name']} missing from the tool map")
+    known = {t["name"] for t in tools}
+    for name in sorted(n for n in listed if n.split(".")[0] in {t["name"].split(".")[0] for t in tools} and n not in known):
+        problems.append(f"skills/agent3d/references/pipeline.md: `{name}` is not a registered tool")
+    web = ship.SHIP_PRESETS["web"]
+    m = re.search(r"Web budget: <=? ?(\d+)k triangles", skill)
+    if not m:
+        problems.append("skills/agent3d/SKILL.md: no 'Web budget: <= Nk triangles' line")
+    elif int(m.group(1)) * 1000 != web["tri_budget"]:
+        problems.append(f"skills/agent3d/SKILL.md: web budget {m.group(1)}k != ship.check web gate {web['tri_budget']}")
+    return problems
+
+
 # --------------------------------------------------------------------------- runner
 
 CHECKS = {
@@ -259,6 +302,7 @@ CHECKS = {
     "gitignore_outputs": check_gitignore_outputs,
     "checkpoint_layout": check_checkpoint_layout,
     "unused_imports": check_unused_imports,
+    "docs_registry": check_docs_registry,
 }
 
 

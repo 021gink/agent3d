@@ -52,7 +52,8 @@ See [references/xr-live-tripo.md](references/xr-live-tripo.md).
 - Beveled edges catch light; razor-sharp CAD edges read as cheap. Use Forma `bevel(...)` in the script or `look.apply --bevel 0.004-0.01`.
 - One material per semantic part. Keep the palette to 3-5 materials; one accent colour.
 - Everything touching the ground must actually touch it (`qa.check` `lift_m` tells you how far to move).
-- Web budget: < 500k triangles, textures <= 2048 px (`bake_size`), Draco optional (`--draco true`).
+- Web budget: <= 300k triangles (the `ship.check --preset web` gate), textures <= 2048 px (`bake_size`; the gate
+  rejects > 4096 px), Draco optional (`--draco true`).
 - Tripo costs credits: always `tripo.plan` first, pass `--max_credits`, and never retry `tripo.generate` into the same `--out`;
   resume with `tripo.task --out <dir> --wait true --download true`. Never print or write `TRIPO_API_KEY`.
 - Blender-only ideas (rigging, geometry nodes, animation, sculpt modifiers): write a bpy script and run `blender.script`.
