@@ -1,7 +1,6 @@
 {
-  "node_modules": "/home/bob/.cache/agent3d/web/node_modules",
-  "dir": "/mnt/f/素材库/agent3d/examples/deepseek/web",
-  "out_dir": "/mnt/f/素材库/agent3d/examples/deepseek/web/_probe",
+  "dir": ".",
+  "out_dir": "_probe",
   "width": 1280,
   "height": 720,
   "times": [2, 9.5, 12.5, 13.6, 20, 28, 40]

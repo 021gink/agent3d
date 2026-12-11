@@ -1,7 +1,8 @@
 # agent3d 集成开发 · 进度与断点（唯一真相来源）
 
 > 每次恢复工作时**先读本文件**。每完成一个小任务：更新本文件 → 运行
-> `python3 agent3d-dev/checkpoint.py <任务ID> "<说明>"` → 压缩包落到 `public/agent3d-checkpoints/`。
+> `python3 checkpoint.py <任务ID> "<说明>"`（在仓库根目录）→ 压缩包落到仓库内的 `.checkpoints/`（已被 git 忽略，
+> 可用 `A3D_CHECKPOINT_DIR` 改位置）。下文的 `agent3d-dev/`、`public/agent3d-checkpoints/` 是开发期的旧布局，仅作历史记录。
 
 ## 目录约定
 

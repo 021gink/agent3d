@@ -9,6 +9,10 @@ Metrics are pixel statistics, not opinions:
   contrast    luminance std over covered pixels
   warm_frac   orange/yellow pixels (activated experts + token + LM head)
   cyan_frac   cyan/teal pixels (residual stream + shared expert)
+
+Environment:
+  A3D_EXTRA_LD_LIBRARY_PATH  optional directories prepended to LD_LIBRARY_PATH for the a3d calls (for example
+                             a userland OSMesa unpacked from .deb files on a host without root). Unset: unchanged.
 """
 from __future__ import annotations
 
@@ -35,7 +39,9 @@ TOKEN_LAYER = 30
 
 def a3d(tool: str, **params) -> dict:
     env = dict(os.environ)
-    env["LD_LIBRARY_PATH"] = "/tmp/_deb/root/usr/lib/x86_64-linux-gnu:" + env.get("LD_LIBRARY_PATH", "")
+    extra = os.environ.get("A3D_EXTRA_LD_LIBRARY_PATH", "")
+    if extra:  # never leave an empty entry: "a:" puts the current directory on the loader path
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(p for p in (extra, env.get("LD_LIBRARY_PATH", "")) if p)
     p = subprocess.run([A3D, tool, "--args-json", json.dumps(params)],
                        capture_output=True, text=True, cwd=ROOT, env=env)
     try:

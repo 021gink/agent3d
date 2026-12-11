@@ -2,7 +2,7 @@
 // Brief keywords: 探照灯 (the token is the only light) / 闸门 (8 group arcs, 4 open) / 动脉 (residual stream).
 // One camera state, every leg is a tween on it, and the whole film is a pure function of t (seek-safe).
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/OrbitControls.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const LAYERS = 61, DENSE = 3, MOE = LAYERS - DENSE;
 const ROUTED = 256, GROUPS = 8, GROUP_SIZE = 32, TOPK_GROUP = 4, TOP_K = 8;

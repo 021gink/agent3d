@@ -56,7 +56,6 @@ def build_script(phi=PHI0, delta=DELTA0):
     """Emit a Forma script with the two parts rotated into the given pose."""
     P = polys()
     lock_pts, wheel_pts = P["lock_pts"], P["wheel_pts"]
-    wheel = G.wheel2d(0.0)
 
     arm_len = G.RC + 4.0
     d2 = math.degrees(delta)

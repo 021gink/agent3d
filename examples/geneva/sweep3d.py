@@ -7,8 +7,6 @@ Two independent instruments, and they have to agree:
 import json
 import math
 import os
-import subprocess
-import sys
 
 import numpy as np
 import trimesh

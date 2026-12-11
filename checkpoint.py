@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Package the agent3d working tree into public/agent3d-checkpoints/ after every finished task.
+"""Package this working tree into a checkpoint zip after a finished task.
 
-usage: python3 agent3d-dev/checkpoint.py <task-id> "<one-line note>"
+usage: python3 checkpoint.py <task-id> "<one-line note>"
 
-Writes  public/agent3d-checkpoints/agent3d-ckpt-<UTC>-<task-id>.zip   (worktree + PROGRESS.md + checkpoint.py)
-        public/agent3d-checkpoints/LATEST.json                          (pointer to the newest zip + its sha256)
-        public/agent3d-checkpoints/HISTORY.jsonl                        (one line per checkpoint, append-only)
+Writes  <out>/agent3d-ckpt-<UTC>-<task-id>.zip   (every file of the repository, paths relative to its root)
+        <out>/LATEST.json                          (pointer to the newest zip + its sha256)
+        <out>/HISTORY.jsonl                        (one line per checkpoint, append-only)
+<out> is $A3D_CHECKPOINT_DIR, default .checkpoints/ in the repository (ignored by git, never packed itself).
 
-Restore:  unzip <zip> -d agent3d-dev   (yields agent3d-dev/agent3d, PROGRESS.md, checkpoint.py)
+File modes are stored, so `unzip` (Info-ZIP) restores the executable bit of bin/a3d, bin/a3d-mcp and the shell
+scripts. `python -m zipfile -e` and Windows Expand-Archive drop it: run `chmod +x bin/* integrations/install.sh
+setup.sh _run.sh` afterwards, or `git checkout -- .` in a clone.
+
+Restore:  unzip <zip> -d agent3d
 """
 from __future__ import annotations
 
@@ -19,11 +24,9 @@ import sys
 import time
 import zipfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT = os.path.dirname(HERE)
-OUT_DIR = os.path.join(PROJECT, "public", "agent3d-checkpoints")
-INCLUDE = ["agent3d", "PROGRESS.md", "checkpoint.py"]
-SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", "node_modules", "_out", ".a3d_tmp"}
+ROOT = os.path.dirname(os.path.abspath(__file__))
+OUT_DIR = os.path.abspath(os.environ.get("A3D_CHECKPOINT_DIR") or os.path.join(ROOT, ".checkpoints"))
+SKIP_DIRS = {"__pycache__", ".pytest_cache", "node_modules", ".checkpoints", ".tripo", ".venv", "venv"}
 SKIP_SUFFIX = (".pyc",)
 KEEP = 12  # older zips are pruned; HISTORY.jsonl keeps the record
 
@@ -36,6 +39,15 @@ def sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def tree_files() -> list[str]:
+    """Every file under ROOT (including .git, so a restored checkpoint is a working clone), minus caches."""
+    out = []
+    for d, ds, fs in os.walk(ROOT):
+        ds[:] = sorted(x for x in ds if x not in SKIP_DIRS and os.path.join(d, x) != OUT_DIR)
+        out += [os.path.relpath(os.path.join(d, f), ROOT) for f in sorted(fs) if not f.endswith(SKIP_SUFFIX)]
+    return out
+
+
 def main() -> int:
     if len(sys.argv) < 2 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", sys.argv[1]):
         print(__doc__, file=sys.stderr)
@@ -46,23 +58,10 @@ def main() -> int:
     name = f"agent3d-ckpt-{stamp}-{task}.zip"
     dest = os.path.join(OUT_DIR, name)
     tmp = dest + ".part"
-    files = []
+    files = tree_files()
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for item in INCLUDE:
-            src = os.path.join(HERE, item)
-            if os.path.isfile(src):
-                z.write(src, item)
-                files.append(item)
-                continue
-            for d, ds, fs in os.walk(src):
-                ds[:] = sorted(x for x in ds if x not in SKIP_DIRS)
-                for f in sorted(fs):
-                    if f.endswith(SKIP_SUFFIX):
-                        continue
-                    p = os.path.join(d, f)
-                    rel = os.path.relpath(p, HERE)
-                    z.write(p, rel)
-                    files.append(rel)
+        for rel in files:
+            z.write(os.path.join(ROOT, rel), rel.replace(os.sep, "/"))  # write() records st_mode in external_attr
     os.replace(tmp, dest)  # a half-written zip never carries the final name
     digest = sha256(dest)
     rec = {"zip": name, "task": task, "note": note, "utc": stamp, "files": len(files),

@@ -107,11 +107,158 @@ def check_launcher_cpu_count() -> list[str]:
     return problems
 
 
+# --------------------------------------------------------------------------- examples and leftovers
+
+TEXT_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".html", ".json", ".toml", ".txt", ".yml", ".yaml", ".md")
+# Files that quote the old paths on purpose: the audit log that describes the fixes, and this file's own pattern.
+MACHINE_PATH_EXEMPT = {"AUDIT_TASKS.md", "tests/repo_checks.py"}
+MACHINE_PATH = re.compile(r"/home/[a-z_][A-Za-z0-9_-]*/|/mnt/[a-z]/|/Users/[A-Za-z0-9._-]+/|/tmp/_deb\b|\b[A-Za-z]:\\\\")
+
+
+def text_files() -> list[str]:
+    return [f for f in tracked_files() if f.endswith(TEXT_SUFFIXES) and "/three/" not in f]  # vendored three.js
+
+
+def check_machine_paths() -> list[str]:
+    """No author-machine absolute paths (/home/<user>/, /mnt/<drive>/, C:\\) in scripts, args files or docs."""
+    problems = []
+    for rel in text_files():
+        if rel in MACHINE_PATH_EXEMPT:
+            continue
+        for n, line in enumerate(read(rel).splitlines(), 1):
+            m = MACHINE_PATH.search(line)
+            if m:
+                problems.append(f"{rel}:{n}: machine-specific path {m.group(0)!r}: {line.strip()[:110]}")
+    return problems
+
+
+IMPORTMAP = re.compile(r'<script\s+type="importmap"\s*>(.*?)</script>', re.S)
+PINNED_CDN = re.compile(r"^https://[^/]+/npm/[^/@]+@\d+\.\d+\.\d+/")
+# Templates whose ./three/ is written (vendored) or rewritten to the CDN when web.package builds a folder.
+IMPORTMAP_TEMPLATES = {"agent3d/web_assets/index.html"}
+
+
+def check_html_importmaps() -> list[str]:
+    """Every import-map target of a tracked page exists in the repository or is a version-pinned CDN URL."""
+    import json
+
+    problems = []
+    for rel in tracked_files():
+        if not rel.endswith(".html") or rel in IMPORTMAP_TEMPLATES:
+            continue
+        for block in IMPORTMAP.findall(read(rel)):
+            try:
+                imports = json.loads(block).get("imports", {})
+            except ValueError as e:
+                problems.append(f"{rel}: import map is not JSON: {e}")
+                continue
+            for spec, target in imports.items():
+                if target.startswith(("http://", "https://")):
+                    if not PINNED_CDN.match(target):
+                        problems.append(f"{rel}: {spec!r} -> {target}: CDN URL without an exact version")
+                    continue
+                path = os.path.normpath(os.path.join(ROOT, os.path.dirname(rel), target))
+                if not (os.path.isdir(path) if target.endswith("/") else os.path.isfile(path)):
+                    problems.append(f"{rel}: {spec!r} -> {target}: not in the repository")
+    return problems
+
+
+def check_gitignore_outputs() -> list[str]:
+    """Default output folders of the examples, checkpoint.py and install.sh are ignored, the sources are not."""
+    if not (os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git")):
+        raise Skip("needs a git checkout")
+    ignored = ["out/x.glb", "examples/deepseek/out/x.glb", "examples/deepseek/scripts/tower.forma",
+               "examples/deepseek/exp/x.png", "examples/deepseek/web/_probe/t2.png",
+               "examples/deepseek/web/_probe1080/t2.png", ".checkpoints/LATEST.json", ".tripo/last.json",
+               ".cursor/rules/agent3d.mdc"]
+    kept = ["examples/deepseek/build.py", "examples/deepseek/web/_args.json", "examples/geneva/build/geneva.glb",
+            "checkpoint.py", "tests/repo_checks.py"]
+    problems = []
+    p = subprocess.run(["git", "-C", ROOT, "check-ignore", "--no-index", *ignored, *kept],
+                       capture_output=True, text=True, timeout=30)
+    hit = set(p.stdout.split())
+    problems += [f"{x}: should be ignored by .gitignore" for x in ignored if x not in hit]
+    problems += [f"{x}: is ignored but is a source file" for x in kept if x in hit]
+    return problems
+
+
+def check_checkpoint_layout() -> list[str]:
+    """checkpoint.py packs this repository (relative paths, executable bits kept) into a folder it skips itself."""
+    import zipfile
+
+    problems = []
+    with tempfile.TemporaryDirectory(prefix="a3d_ckpt_") as td:
+        env = {**os.environ, "A3D_CHECKPOINT_DIR": td}
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "checkpoint.py"), "repo-check", "probe"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        if p.returncode != 0:
+            return [f"checkpoint.py exit {p.returncode}: {p.stderr.strip()[-300:]}"]
+        zips = [f for f in os.listdir(td) if f.endswith(".zip")]
+        if len(zips) != 1 or not os.path.isfile(os.path.join(td, "LATEST.json")):
+            return [f"expected one zip + LATEST.json in A3D_CHECKPOINT_DIR, got {sorted(os.listdir(td))}"]
+        with zipfile.ZipFile(os.path.join(td, zips[0])) as z:
+            info = {i.filename: i for i in z.infolist()}
+        for need in ("agent3d/core.py", "bin/a3d", "tests/selftest.py", "checkpoint.py"):
+            if need not in info:
+                problems.append(f"{need} missing from the checkpoint (paths must be relative to the repository root)")
+        for exe in ("bin/a3d", "bin/a3d-mcp"):
+            if exe in info and not (info[exe].external_attr >> 16) & 0o100:
+                problems.append(f"{exe}: executable bit not recorded in the zip")
+        bad = [n for n in info if n.startswith((".checkpoints/", "..")) or "/__pycache__/" in n]
+        if bad:
+            problems.append(f"checkpoint packs its own output or caches: {bad[:3]}")
+    src = read("checkpoint.py")
+    if 'os.path.join(ROOT, ".checkpoints")' not in src:
+        problems.append("checkpoint.py: default output is no longer <repo>/.checkpoints")
+    return problems
+
+
+def _module_unused_imports(tree) -> list[tuple[int, str]]:
+    import ast
+
+    imported: dict[str, int] = {}
+    for node in tree.body:  # module level only: function-local imports are rare here and read in place
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                imported[a.asname or a.name.split(".")[0]] = node.lineno
+        elif isinstance(node, ast.ImportFrom) and node.module != "__future__":
+            for a in node.names:
+                if a.name != "*":
+                    imported[a.asname or a.name] = node.lineno
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    exported = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "__all__" for t in node.targets):
+            exported |= {getattr(e, "value", None) for e in getattr(node.value, "elts", [])}
+    return sorted((ln, name) for name, ln in imported.items() if name not in used and name not in exported)
+
+
+def check_unused_imports() -> list[str]:
+    """Module-level imports that nothing uses (a `# noqa` on the line keeps an intentional side-effect import)."""
+    import ast
+
+    problems = []
+    for rel in tracked_files():
+        if not rel.endswith(".py") or rel.endswith("__init__.py"):
+            continue
+        text = read(rel)
+        lines = text.splitlines()
+        for ln, name in _module_unused_imports(ast.parse(text, rel)):
+            if "noqa" not in lines[ln - 1]:
+                problems.append(f"{rel}:{ln}: '{name}' imported but unused")
+    return problems
+
+
 # --------------------------------------------------------------------------- runner
 
 CHECKS = {
     "shell_pipelines": check_shell_pipelines,
     "launcher_cpu_count": check_launcher_cpu_count,
+    "machine_paths": check_machine_paths,
+    "html_importmaps": check_html_importmaps,
+    "gitignore_outputs": check_gitignore_outputs,
+    "checkpoint_layout": check_checkpoint_layout,
+    "unused_imports": check_unused_imports,
 }
 
 

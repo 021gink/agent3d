@@ -1,7 +1,6 @@
 {
-  "node_modules": "/home/bob/.cache/agent3d/web/node_modules",
-  "dir": "/mnt/f/素材库/agent3d/examples/deepseek/web",
-  "out_dir": "/mnt/f/素材库/agent3d/examples/deepseek/out3/frames",
+  "dir": ".",
+  "out_dir": "../out3/frames",
   "width": 1280,
   "height": 720,
   "fps": 24,

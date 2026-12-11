@@ -1,16 +1,7 @@
 {
-  "node_modules": "/home/bob/.cache/agent3d/web/node_modules",
-  "dir": "/mnt/f/\u7d20\u6750\u5e93/agent3d/examples/deepseek/web",
-  "out_dir": "/mnt/f/\u7d20\u6750\u5e93/agent3d/examples/deepseek/web/_probe1080",
+  "dir": ".",
+  "out_dir": "_probe1080",
   "width": 1920,
   "height": 1080,
-  "times": [
-    2,
-    9.5,
-    12.5,
-    13.6,
-    20,
-    28,
-    40
-  ]
+  "times": [2, 9.5, 12.5, 13.6, 20, 28, 40]
 }
