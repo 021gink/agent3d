@@ -9,13 +9,14 @@ import json
 import os
 import sys
 
-from .core import EXIT_CODES, LEVELS, VERSION, ToolError, check_workspace, get_tool, list_tools, run
+from .core import EXIT_CODES, LEVELS, VERSION, P, ToolError, coerce, get_tool, list_tools, run
 
 USAGE = """agent3d {v}
 usage:
   a3d list [--level stable|usable|experimental|unavailable]
            [--category gen|post|look|render|qa|xr|live|web|ship|pipe|blender|img|video|tripo|ext|sys]
   a3d describe <tool>
+  a3d schema [--json]
   a3d <tool> --param value [--flag] ...
   a3d <tool> --args-json '{{"param": value}}'      (or --args-json @file.json)
 Output: one JSON object on stdout. Exit code 0 on success, see `a3d describe` / README for error codes.
@@ -49,31 +50,18 @@ def parse_args(tool_name: str, argv: list[str]) -> dict:
         tok = argv[i]
         if not tok.startswith("--"):
             raise ToolError("BAD_ARGS", f"unexpected positional argument {tok!r}", hint="all params are --name value")
-        key, _, inline = tok[2:].partition("=")
+        key, equals, inline = tok[2:].partition("=")
         key = key.replace("-", "_")
         if key == "args_json":
-            val = inline if inline else (argv[i + 1] if i + 1 < len(argv) else "")
-            i += 1 if inline else 2
-            if val.startswith("@"):
-                check_workspace(val[1:], "--args-json")
-                try:
-                    with open(val[1:], encoding="utf-8") as f:
-                        val = f.read()
-                except OSError as e:
-                    raise ToolError("INPUT_NOT_FOUND", f"--args-json file cannot be read: {val[1:]} ({e.strerror or e})")
-            try:
-                obj = json.loads(val)
-            except json.JSONDecodeError as e:
-                raise ToolError("BAD_ARGS", f"--args-json is not valid JSON: {e}")
-            if not isinstance(obj, dict):
-                raise ToolError("BAD_ARGS", f"--args-json must be a JSON object, got {type(obj).__name__}",
-                                hint='e.g. --args-json \'{"param": value}\'')
-            kwargs.update(obj)
+            val = inline if equals else (argv[i + 1] if i + 1 < len(argv) else "")
+            i += 1 if equals else 2
+            kwargs.update(coerce(P("--args-json", "json", container="object"), val))
             continue
-        if inline:
+        if equals:
             kwargs[key] = inline
             i += 1
-        elif i + 1 < len(argv) and _looks_like_value(argv[i + 1]):
+        elif i + 1 < len(argv) and (_looks_like_value(argv[i + 1]) or
+                                    (key == 'input_up' and argv[i + 1] in ('-x', '-y', '-z'))):
             kwargs[key] = argv[i + 1]
             i += 2
         elif types.get(key) == "bool":
@@ -131,8 +119,14 @@ def main(argv: list[str] | None = None) -> int:
             _emit({"ok": True, "version": VERSION, "levels": LEVELS,
                    "tools": [{k: t[k] for k in ("name", "level", "runs_locally", "summary")} for t in tools]}, real_stdout)
             return 0
+        if cmd == "schema":
+            if rest not in ([], ["--json"]):
+                raise ToolError("BAD_ARGS", "usage: a3d schema [--json]")
+            from .mcp_server import tool_specs
+            _emit({"ok": True, "version": VERSION, "tools": tool_specs()[0]}, real_stdout)
+            return 0
         if cmd == "describe":
-            if not rest:
+            if len(rest) != 1:
                 raise ToolError("BAD_ARGS", "usage: a3d describe <tool>")
             _emit({"ok": True, **get_tool(rest[0]).describe()}, real_stdout)
             return 0

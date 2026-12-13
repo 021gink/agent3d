@@ -9,22 +9,23 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
-import subprocess
 import tempfile
 
-from .core import P, ToolError, tool
-from . import looks, meshio
+from .core import P, ToolError, linear_rgba, tool
+from . import looks, meshio, render
 
 
-def _part_names(path: str) -> list[str]:
+def _part_names(path: str, obj=None) -> list[str]:
     ext = os.path.splitext(path)[1].lower()
     if ext not in meshio.READ:
         return []
     import trimesh
 
-    obj = meshio.load_any(path)
+    if obj is None:
+        obj = meshio.load_any(path)
     if isinstance(obj, trimesh.Scene):
         names = []
         for node in obj.graph.nodes_geometry:
@@ -33,8 +34,8 @@ def _part_names(path: str) -> list[str]:
     return [os.path.splitext(os.path.basename(path))[0]]
 
 
-def _material_table(input: str, palette: str | None, materials: dict | None) -> dict:
-    names = _part_names(input)
+def _material_table(input: str, palette: str | None, materials: dict | None, obj=None) -> dict:
+    names = _part_names(input, obj)
     if materials is not None and not isinstance(materials, dict):
         raise ToolError("BAD_ARGS", "materials must be an object {glob_or_part_name: spec}",
                         hint='e.g. {"bolt*": "steel_brushed", "body": {"preset": "painted_metal", "base_color": "#1f6feb"}}')
@@ -97,7 +98,7 @@ def library(section):
               P("out", "path_out", required=True, help=".glb (recommended) .gltf .fbx .usd(z) .blend"),
               P("palette", "str", "industrial", choices=sorted(looks.PALETTES) + ["none"],
                 help="art direction; 'none' = only the explicit materials mapping"),
-              P("materials", "json", None, help='{"glob": spec}; spec = preset name | "#rrggbb" | {"preset":..., "base_color":..., "detail":{...}}. "role:body" keys override palette roles'),
+              P("materials", "json", None, container="object", help='{"glob": spec}; spec = preset name | "#rrggbb" | {"preset":..., "base_color":..., "detail":{...}}. "role:body" keys override palette roles'),
               P("backend", "str", "auto", choices=["auto", "blender", "trimesh"]),
               P("bake", "bool", True, help="Blender: bake procedural detail to textures (otherwise only factors export)"),
               P("bake_size", "int", 1024, min=128, max=4096),
@@ -111,15 +112,16 @@ def look_apply(input, out, palette, materials, backend, bake, bake_size, bevel, 
     from . import blender
 
     pal = None if palette == "none" else palette
-    table = _material_table(input, pal, materials)
+    use_blender = backend == 'blender' or (backend == 'auto' and blender.find_blender())
+    obj = None if use_blender else meshio.load_any(input)
+    table = _material_table(input, pal, materials, obj)
     if not table:
-        raise ToolError("BAD_ARGS", "no material assigned", hint="set palette or materials")
-    use_blender = backend == "blender" or (backend == "auto" and blender.find_blender())
+        raise ToolError('BAD_ARGS', 'no material assigned', hint='set palette or materials')
     if backend == "blender" and not blender.find_blender():
         raise ToolError("DEPENDENCY_MISSING", "Blender not found", hint="setup.sh --with-blender or backend=trimesh")
     warnings: list[str] = []
     if not use_blender:
-        return _apply_trimesh(input, out, table, warnings + ["trimesh backend: factors only (no wear, no bake); install Blender for production looks"])
+        return _apply_trimesh(obj, input, out, table, warnings + ["trimesh backend: factors only (no wear, no bake); install Blender for production looks"])
 
     stages = ["cleanup"] + (["bevel"] if bevel > 0 else []) + ["uv", "materials"] + (["bake"] if bake else []) + ["export"]
     res = blender.run_pipeline({"input": os.path.abspath(input), "out": os.path.abspath(out), "stages": stages,
@@ -129,68 +131,74 @@ def look_apply(input, out, palette, materials, backend, bake, bake_size, bevel, 
                                timeout=timeout_s)
     warnings += res.get("warnings", [])
     outputs = [out] + ([save_blend] if save_blend else [])
-    if textures_dir and os.path.isdir(textures_dir):
-        outputs += sorted(os.path.join(textures_dir, f) for f in os.listdir(textures_dir) if f.endswith(".png"))
+    if textures_dir:
+        outputs += [os.path.join(textures_dir, name) for name in sorted(res.get('texture_files', []))]
     unassigned = [p for p in res.get("parts", []) if p not in res.get("materials", {})]
     if unassigned:
         warnings.append(f"parts kept their original material: {unassigned[:10]}")
     stats = {"backend": "blender", "blender_version": res.get("blender_version"), "palette": pal,
              "materials": res.get("materials"), "baked": res.get("baked"), "bake_size": res.get("bake_size"),
              "uv_unwrapped": res.get("uv_unwrapped"), "triangles": res.get("triangles"), "timings": res.get("timings")}
-    if out.lower().endswith(".glb"):
-        stats["mesh"] = meshio.stats(meshio.load_mesh(out), full=False)
+    if out.lower().endswith('.glb') and draco:
+        from . import glbio
+        summary = glbio.summary(*glbio.read_glb(out))
+        stats['triangles'] = summary['triangles']
+        stats['mesh'] = {'vertices': summary['vertices'], 'faces': summary['triangles'],
+                         'bbox_min': summary['bbox_min'], 'bbox_max': summary['bbox_max'], 'extents': summary['extents']}
+    elif out.lower().endswith('.glb'):
+        stats['mesh'] = meshio.stats(meshio.load_mesh(out), full=False)
     return {"outputs": outputs, "stats": stats, "warnings": warnings}
 
 
 def _hex_linear(h: str) -> list[float]:
     """'#rrggbb' -> linear RGB. looks.py colours are sRGB and glTF factors are linear; a3d_bpy.hex_rgba does the same
     conversion, so both back ends write the same factor for the same preset (trimesh keeps factors as 8-bit, so to 1/255)."""
-    srgb = (int(h[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
-    return [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb]
+    return linear_rgba(h)[:3]
 
 
-def _apply_trimesh(input, out, table, warnings):
+def _apply_trimesh(obj, input, out, table, warnings):
     import trimesh
 
-    obj = meshio.load_any(input)
     scene = obj if isinstance(obj, trimesh.Scene) else trimesh.Scene({os.path.splitext(os.path.basename(input))[0]: obj})
-    done = {}
-    for node in scene.graph.nodes_geometry:
-        _T, gname = scene.graph[node]
-        spec = table.get(str(node)) or table.get("*")
-        if spec is None or gname in done:
+    done, variants = {}, {}
+    nodes = [(node, scene.graph[node][1]) for node in scene.graph.nodes_geometry]
+    for node, gname in nodes:
+        spec = table.get(str(node)) or table.get('*')
+        source = scene.geometry[gname]
+        if not isinstance(source, trimesh.Trimesh):
             continue
+        # Keep instancing between nodes that resolve to the same factors, including unassigned nodes.
+        key = json.dumps({k: v for k, v in (spec or {}).items() if k not in ('name', 'role')}, sort_keys=True)
+        group = variants.setdefault(gname, {})
+        if key not in group:
+            if not group:
+                group[key] = gname
+            else:
+                variant = trimesh.util.unique_name(start=f'{gname}_mat', contains=scene.geometry)
+                scene.geometry[variant] = source.copy()
+                group[key] = variant
+        variant = group[key]
+        if variant != gname:
+            parent = scene.graph.transforms.parents[node]
+            local = dict(scene.graph.transforms.edge_data[parent, node])
+            local['geometry'] = variant
+            scene.graph.update(frame_to=node, frame_from=parent, **local)
+        if spec is not None and variant not in done:
+            done[variant] = spec
+    for gname, spec in done.items():
         g = scene.geometry[gname]
-        if not isinstance(g, trimesh.Trimesh):
-            continue
-        rgb = _hex_linear(spec["base_color"])
-        kw = dict(name=spec.get("name", "mat"), baseColorFactor=rgb + [1.0 - 0.6 * float(spec.get("transmission", 0))],
+        rgba = linear_rgba(spec['base_color'])
+        kw = dict(name=spec.get("name", "mat"), baseColorFactor=rgba,
                   metallicFactor=float(spec.get("metallic", 0)), roughnessFactor=float(spec.get("roughness", 0.5)))
         if spec.get("emissive"):
             kw["emissiveFactor"] = _hex_linear(spec["emissive"])
-        if spec.get("transmission", 0) > 0:
+        if rgba[3] < 1:
             kw["alphaMode"] = "BLEND"
-        g.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(**kw))
-        done[gname] = spec.get("preset")
+        g.visual = trimesh.visual.TextureVisuals(uv=getattr(g.visual, 'uv', None),
+                                                 material=trimesh.visual.material.PBRMaterial(**kw))
     outputs = meshio.save(scene, out)
-    return {"outputs": outputs, "stats": {"backend": "trimesh", "materials": done}, "warnings": warnings}
-
-
-def _encode(frames_dir, out, fps):
-    from PIL import Image
-
-    files = sorted(f for f in os.listdir(frames_dir) if f.endswith(".png"))
-    if out.lower().endswith(".gif"):
-        ims = [Image.open(os.path.join(frames_dir, f)).convert("RGB") for f in files]
-        ims[0].save(out, save_all=True, append_images=ims[1:], duration=int(1000 / fps), loop=0, optimize=True)
-        return
-    if not shutil.which("ffmpeg"):
-        raise ToolError("DEPENDENCY_MISSING", "ffmpeg not found", hint="use .gif output")
-    p = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(frames_dir, "f%04d.png"),
-                        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
-                        "-movflags", "+faststart", out], capture_output=True, text=True)
-    if p.returncode != 0:
-        raise ToolError("PROCESSING_FAILED", "ffmpeg encode failed", details={"stderr": p.stderr[-1500:]})
+    materials = {name: spec.get('preset') for name, spec in done.items()}
+    return {"outputs": outputs, "stats": {"backend": "trimesh", "materials": materials}, "warnings": warnings}
 
 
 def _flatten(path, bg_hex, keep_alpha):
@@ -233,7 +241,7 @@ def image_qa(path) -> tuple[dict, list[str]]:
       params=[P("input", "path_in", required=True), P("out", "path_out", required=True, help=".png still, or .mp4/.gif turntable"),
               P("rig", "str", "studio", choices=sorted(looks.RIGS)),
               P("palette", "str", None, choices=sorted(looks.PALETTES), help="apply palette in-session (unbaked, full procedural quality)"),
-              P("materials", "json", None, help="glob -> material spec, same as look.apply"),
+              P("materials", "json", None, container="object", help="glob -> material spec, same as look.apply"),
               P("mode", "str", "beauty", choices=["beauty", "clay"]),
               P("width", "int", 1280, min=64, max=4096), P("height", "int", 960, min=64, max=4096),
               P("samples", "int", 96, min=4, max=4096),
@@ -270,7 +278,7 @@ def render_studio(input, out, rig, palette, materials, mode, width, height, samp
     try:
         args = {"input": os.path.abspath(input), "stages": stages, "rig": r, "materials": table, "procedural": True,
                 "width": width, "height": height, "samples": samples, "framing": framing, "light_gain": light_gain,
-                "bevel": bevel, "camera": {"az": az, "el": el, "lens": lens}, "ground": ground,
+                "bevel": bevel, "camera": {"az": az, "el": el, "lens": lens}, "ground": ground, "transparent": transparent,
                 "frames": frames if frames > 1 else 0, "frames_dir": os.path.join(td, "frames"),
                 "out_png": os.path.abspath(out) if frames <= 1 else os.path.join(td, "still.png"),
                 "save_blend": os.path.abspath(save_blend) if save_blend else None}
@@ -281,7 +289,7 @@ def render_studio(input, out, rig, palette, materials, mode, width, height, samp
                 _flatten(os.path.join(args["frames_dir"], f), bg_hex, False)
             first = os.path.join(args["frames_dir"], "f0000.png")
             img_stats, img_w = image_qa(first)
-            _encode(args["frames_dir"], out, fps)
+            render.encode_frames(args["frames_dir"], out, fps)
         else:
             _flatten(out, bg_hex, transparent)
             img_stats, img_w = image_qa(out)
@@ -306,7 +314,7 @@ def render_studio(input, out, rig, palette, materials, mode, width, height, samp
       params=[P("script_file", "path_in", required=True, help=".py bpy script"),
               P("input", "path_in", None, help="asset imported before the script runs"),
               P("out", "path_out", None, help="export all non-stage meshes after the script (.glb .fbx .usd .obj .stl .blend)"),
-              P("script_args", "json", None), P("save_blend", "path_out", None),
+              P("script_args", "json", None, container="object"), P("save_blend", "path_out", None),
               P("timeout_s", "int", 600, min=5, max=7200)])
 def blender_script(script_file, input, out, script_args, save_blend, timeout_s):
     from . import blender

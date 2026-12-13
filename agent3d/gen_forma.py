@@ -27,8 +27,10 @@ PART_KEYS = ("tris", "watertight", "non_manifold_edges", "boundary_edges", "genu
 
 def find_forma() -> str | None:
     for cand in (os.environ.get("A3D_FORMA"), os.path.join(cache_dir("bin"), "forma"), shutil.which("forma")):
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
+        if cand:
+            path = os.path.abspath(os.path.expanduser(cand))
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path  # eval runs in a private cwd
     return None
 
 
@@ -156,8 +158,8 @@ def gen_forma(script, script_file, out, render, view, size, draw, unit, scene, s
         if convert_to:
             outputs += meshio.save(meshio.load_any(os.path.join(tmpdir, "part.glb")), convert_to)
         elif out:
-            outputs.append(os.path.abspath(out))
-        outputs += [os.path.abspath(p) for p in (render, draw) if p]
+            outputs.append(out)
+        outputs += [p for p in (render, draw) if p]
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

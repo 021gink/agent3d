@@ -16,14 +16,21 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ktx2': 'image/ktx2', '.wasm': 'application/wasm' };
 
 function resolveUrl(u) {
-  const p = decodeURIComponent(new URL(u, 'http://x').pathname);
-  if (p.startsWith('/three/')) return path.join(args.three_dir, p.slice(7));
-  if (p.startsWith('/model/')) return path.join(path.dirname(args.model), p.slice(7));
-  return path.join(args.viewer_dir, p === '/' ? 'index.html' : p.slice(1));
+  try {
+    const pathname = new URL(u, 'http://localhost').pathname;
+    const routes = [['/three/', args.three_dir], ['/model/', path.dirname(args.model)], ['/', args.viewer_dir]];
+    const [prefix, dir] = routes.find(([part]) => pathname.startsWith(part));
+    const root = fs.realpathSync(dir);
+    const rel = decodeURIComponent(pathname.slice(prefix.length)) || 'index.html';
+    const file = fs.realpathSync(path.resolve(root, rel));
+    if (file.startsWith(root + path.sep) && fs.statSync(file).isFile()) return file;
+  } catch { /* Treat unresolvable and malformed paths as absent. */ }
+  return null;
 }
 
 const server = http.createServer((req, res) => {
   const f = resolveUrl(req.url);
+  if (!f) { res.writeHead(404); res.end('not found'); return; }
   fs.readFile(f, (err, data) => {
     if (err) { res.writeHead(404); res.end('not found'); return; }
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(f).toLowerCase()] || 'application/octet-stream' });
@@ -45,8 +52,10 @@ try {
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) result.console.push(`${m.type()}: ${m.text()}`.slice(0, 400)); });
   page.on('pageerror', (e) => result.console.push(`pageerror: ${e.message}`.slice(0, 400)));
   await page.addInitScript((c) => { window.__A3D_CONFIG = c; }, args.config);
-  const model = 'model/' + encodeURIComponent(path.basename(args.model));
-  await page.goto(`http://127.0.0.1:${port}/index.html?snap=1&model=${model}`);
+  const url = new URL(`http://127.0.0.1:${port}/index.html?snap=1`);
+  url.searchParams.set('model', `model/${path.basename(args.model)}`);
+  await page.route('**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
+  await page.goto(url.href);
   await page.waitForFunction(() => window.__a3d && (window.__a3d.ready || window.__a3d.error), null, { timeout: args.timeout_ms });
   const state = await page.evaluate(() => ({ error: window.__a3d.error, stats: window.__a3d.stats, errors: window.__a3d.errors }));
   if (state.error) throw new Error(state.error);

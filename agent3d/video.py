@@ -4,13 +4,14 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 
 import numpy as np
 
-from .core import P, ToolError, log, require, tool
+from .core import P, ToolError, log, path_value, require, staged_output, tool
 
 IMG_EXT = (".jpg", ".jpeg", ".png")
 
@@ -26,15 +27,15 @@ def _ffprobe_duration(path):
         raise ToolError("INPUT_INVALID", "video has no duration (not a video?)")
 
 
-def _ffprobe_fps(path):
-    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
-                        "-of", "default=nw=1:nk=1", path], capture_output=True, text=True)
-    try:
-        num, den = p.stdout.strip().split("/")
-        fps = float(num) / float(den)
-    except (ValueError, ZeroDivisionError):
-        return None
-    return fps if fps > 0 else None
+def _pick_frames(times, sharp, count, duration):
+    if len(times) <= count:
+        return list(range(len(times)))
+    best = {}
+    for i, t in enumerate(times):
+        window = min(count - 1, int(t * count / duration))
+        if window not in best or sharp[i] > sharp[best[window]]:
+            best[window] = i
+    return sorted(best.values())
 
 
 @tool("video.frames", level="stable",
@@ -50,40 +51,48 @@ def frames(input, out_dir, count, oversample, max_size):
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):  # ffprobe missing used to surface as FileNotFoundError/INTERNAL
         raise ToolError("DEPENDENCY_MISSING", "ffmpeg/ffprobe not on PATH")
+    input = os.path.abspath(input)
     dur = _ffprobe_duration(input)
+    if not np.isfinite(dur) or dur <= 0:
+        raise ToolError('INPUT_INVALID', 'invalid video duration')
     n = count * oversample
-    fps = n / max(dur, 1e-3)
-    src_fps = _ffprobe_fps(input)
-    if src_fps:
-        fps = min(fps, src_fps)  # never sample faster than the source: ffmpeg would duplicate frames
-    fps = max(fps, 0.01)
     with tempfile.TemporaryDirectory() as td:
-        vf = f"fps={fps:.6f},scale='if(gt(iw,ih),min({max_size},iw),-2)':'if(gt(iw,ih),-2,min({max_size},ih))'"
-        p = subprocess.run(["ffmpeg", "-v", "error", "-i", input, "-vf", vf, "-q:v", "2", os.path.join(td, "c%05d.jpg")],
-                           capture_output=True, text=True)
+        # The fps filter duplicates frames across gaps in VFR footage. Select real frames only.
+        step = dur / n
+        vf = (f"setpts=PTS-STARTPTS,select='isnan(prev_selected_t)+gt(floor(t/{step}),floor(prev_selected_t/{step}))',"
+              f"showinfo=checksum=0,scale='if(gt(iw,ih),min({max_size},iw),-2)':'if(gt(iw,ih),-2,min({max_size},ih))'")
+        p = subprocess.run(['ffmpeg', '-nostdin', '-nostats', '-v', 'info', '-i', input, '-map', '0:v:0',
+                            '-vf', vf, '-fps_mode', 'passthrough', '-frames:v', str(n), '-q:v', '2',
+                            os.path.join(td, 'c%05d.jpg')], capture_output=True, text=True)
         if p.returncode != 0:
             raise ToolError("PROCESSING_FAILED", "ffmpeg decode failed", details={"stderr": p.stderr[-1500:]})
         cands = sorted(glob.glob(os.path.join(td, "c*.jpg")))
         if len(cands) < 2:
             raise ToolError("INPUT_INVALID", f"video yielded {len(cands)} frames")
+        times = [float(t) for t in re.findall(r'\bpts_time:\s*([-+\d.eE]+)', p.stderr)][:len(cands)]
+        if len(times) != len(cands) or not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+            raise ToolError('PROCESSING_FAILED', 'could not align source timestamps with decoded frames')
         sharp = []
         for c in cands:
             g = cv2.imread(c, cv2.IMREAD_GRAYSCALE)
+            if g is None:
+                raise ToolError('PROCESSING_FAILED', 'unreadable candidate frame')
             sharp.append(float(cv2.Laplacian(g, cv2.CV_64F).var()))
-        windows = np.array_split(np.arange(len(cands)), min(count, len(cands)))
-        picked = [int(w[np.argmax([sharp[i] for i in w])]) for w in windows if len(w)]
-        for old in glob.glob(os.path.join(out_dir, "frame_*.jpg")):
-            os.remove(old)
+        picked = _pick_frames(times, sharp, count, dur)
         outs = []
         for k, i in enumerate(picked):
             dst = os.path.join(out_dir, f"frame_{k:04d}.jpg")
-            shutil.copyfile(cands[i], dst)
+            with staged_output(dst) as candidate:
+                shutil.copyfile(cands[i], candidate)
             outs.append(dst)
     manifest = os.path.join(out_dir, "frames.json")
-    with open(manifest, "w") as f:
-        json.dump({"source": os.path.abspath(input), "duration_s": dur,
-                   "frames": [{"file": os.path.basename(o), "t_s": round(picked[k] / fps, 3), "sharpness": round(sharp[picked[k]], 1)}
-                              for k, o in enumerate(outs)]}, f, indent=1)
+    with staged_output(manifest) as candidate, open(candidate, 'w') as f:
+        json.dump({'source': input, 'duration_s': dur,
+                   'frames': [{'file': os.path.basename(o), 't_s': times[i], 'sharpness': round(sharp[i], 1)}
+                              for o, i in zip(outs, picked)]}, f, indent=1)
+    for old in os.listdir(out_dir):
+        if re.fullmatch(r'frame_\d{4}\.jpg', old) and int(old[6:10]) >= len(outs):
+            os.unlink(os.path.join(out_dir, old))
     s = np.array([sharp[i] for i in picked])
     w = []
     if np.median(s) < 50:
@@ -109,10 +118,19 @@ def frames(input, out_dir, count, oversample, max_size):
               P("frames", "int", 80, min=8, max=300, help="frames to extract when input is a video"),
               P("max_features", "int", 4096, min=500, max=16000)])
 def sfm(input, out_dir, matcher, max_image_size, single_camera, frames, max_features):
-    pycolmap = require("pycolmap")
-    from .core import check_workspace, run as _run
+    input = path_value(input, 'input')  # may be a directory or a video file
+    work = tempfile.mkdtemp(prefix='sfm-', dir=out_dir)
+    try:
+        return _reconstruct(input, work, matcher, max_image_size, single_camera, frames, max_features)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
-    check_workspace(input, "param 'input'")  # typed "str" because it may be a directory or a file
+
+def _reconstruct(input, out_dir, matcher, max_image_size, single_camera, frames, max_features):
+    pycolmap = require('pycolmap')
+    from .core import run as _run
+
     if os.path.isdir(input):
         img_dir = input
         is_video = False
@@ -133,10 +151,9 @@ def sfm(input, out_dir, matcher, max_image_size, single_camera, frames, max_feat
     if matcher == "auto":
         matcher = "sequential" if (is_video or len(names) > 60) else "exhaustive"
     db = os.path.join(out_dir, "database.db")
-    if os.path.exists(db):
-        os.remove(db)
+    for name in names:
+        path_value(os.path.join(img_dir, name), 'SfM image')
     sparse = os.path.join(out_dir, "sparse")
-    shutil.rmtree(sparse, ignore_errors=True)
     os.makedirs(sparse)
     ext = pycolmap.FeatureExtractionOptions()
     ext.max_image_size = int(max_image_size)

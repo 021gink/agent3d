@@ -54,7 +54,7 @@ def gen_primitive(shape, size, radius, height, inner_radius, bevel, sides, segme
       limits=["Single material for the whole result.", f"Max {shapes.MAX_NODES} nodes, depth 64.",
               "Imported 'mesh' leaves must already be manifold (run post.watertight first)."],
       params=[
-          P("tree", "json", required=True, help='CSG node, inline JSON or @file.json. e.g. {"op":"difference","children":[{"prim":"box","size":[1,1,1]},{"prim":"cylinder","radius":0.3,"height":2}]}'),
+          P("tree", "json", required=True, container="object", help='CSG node, inline JSON or @file.json. e.g. {"op":"difference","children":[{"prim":"box","size":[1,1,1]},{"prim":"cylinder","radius":0.3,"height":2}]}'),
           *COMMON_OUT,
       ])
 def gen_csg(tree, out, color, metallic, roughness):
@@ -69,8 +69,8 @@ def gen_csg(tree, out, color, metallic, roughness):
               "Rounded/chamfer edges cost O(profile verts); capped at 4000 verts.",
               "edge and twist/scale_top are mutually exclusive (edge wins)."],
       params=[
-          P("polygon", "json", required=True, help="[[x,y],...] outer ring (any winding)"),
-          P("holes", "json", None, help="[[[x,y],...], ...] inner rings"),
+          P("polygon", "json", required=True, container="array", help="[[x,y],...] outer ring (any winding)"),
+          P("holes", "json", None, container="array", help="[[[x,y],...], ...] inner rings"),
           P("height", "float", 0.1, min=1e-6),
           P("edge", "str", "none", choices=["none", "round", "chamfer"]),
           P("edge_size", "float", 0.0, min=0),

@@ -22,8 +22,10 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -164,6 +166,7 @@ class P:
     min: float | None = None
     max: float | None = None
     length: int | None = None  # exact length for floats/ints
+    container: str | None = None  # object / array for json
 
     def __post_init__(self):
         if self.type not in PARAM_TYPES:
@@ -173,7 +176,7 @@ class P:
         d = {"name": self.name, "type": self.type, "required": self.required, "help": self.help}
         if not self.required:
             d["default"] = self.default
-        for k in ("choices", "min", "max", "length"):
+        for k in ("choices", "min", "max", "length", "container"):
             v = getattr(self, k)
             if v is not None:
                 d[k] = v
@@ -184,23 +187,88 @@ def _bad(p: P, msg: str) -> ToolError:
     return ToolError("BAD_ARGS", f"param '{p.name}': {msg}", hint=f"expected {p.type}" + (f" in {p.choices}" if p.choices else ""))
 
 
+def path_value(value, what="path") -> str:
+    if isinstance(value, os.PathLike):
+        value = os.fspath(value)
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ToolError("BAD_ARGS", f"{what}: expected a non-empty path")
+    path = os.path.expanduser(value)
+    check_workspace(path, what)
+    return path
+
+
+def _number(value, integer):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError
+    if integer:
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError
+        return int(value)
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError
+    return v
+
+
+class FileArray(list):
+    """Preserve the origin of a recipe without changing cwd or its JSON representation."""
+    def __init__(self, values, path):
+        super().__init__(values)
+        self.directory = os.path.dirname(os.path.abspath(path))
+
+
+def _json_value(p, value):
+    if isinstance(value, (str, os.PathLike)):
+        text = os.fspath(value).strip()
+        if text.startswith("@") or text.lower().endswith(".json"):
+            path = path_value(text.removeprefix("@"), p.name)
+            if not os.path.isfile(path):
+                raise ToolError("INPUT_NOT_FOUND", f"param '{p.name}': json file not found: {path}")
+            with open(path, encoding="utf-8-sig") as f:
+                value = json.load(f)
+            if isinstance(value, list):
+                value = FileArray(value, path)
+        else:
+            value = json.loads(text)
+    if isinstance(value, tuple):
+        value = list(value)
+    expected = {"object": dict, "array": list}.get(p.container, (dict, list))
+    if not isinstance(value, expected):
+        raise _bad(p, f"expected JSON {p.container or 'object or array'}")
+    # Python callers can pass cyclic structures, non-string keys or non-finite numbers.
+    def check(item):
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if not isinstance(key, str):
+                    raise ValueError
+                check(child)
+        elif isinstance(item, (list, tuple)):
+            for child in item:
+                check(child)
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError
+        elif item is not None and not isinstance(item, (str, int)):
+            raise ValueError
+    check(value)
+    return value
+
+
 def coerce(p: P, value: Any) -> Any:
     if value is None:
+        if p.required or p.default is not None:
+            raise _bad(p, "null is not a value")
         return None
     t = p.type
     try:
-        if t in ("str", "path_in", "path_out", "dir_in", "dir_out"):
-            v = str(value)
-        elif t == "int":
-            if isinstance(value, bool):
+        if t in PATH_TYPES:
+            v = path_value(value, p.name)
+        elif t == "str":
+            if not isinstance(value, str) or "\0" in value:
                 raise ValueError
-            v = int(value)
-            if isinstance(value, float) and value != v:
-                raise ValueError
-        elif t == "float":
-            v = float(value)
-            if not math.isfinite(v):
-                raise ValueError
+            v = value
+        elif t in ("int", "float"):
+            v = _number(value, t == "int")
         elif t == "bool":
             if isinstance(value, bool):
                 v = value
@@ -211,49 +279,24 @@ def coerce(p: P, value: Any) -> Any:
             else:
                 raise ValueError
         elif t in ("floats", "ints"):
-            conv = float if t == "floats" else int
             if isinstance(value, str):
                 s = value.strip()
-                items = json.loads(s) if s.startswith("[") else [x for x in s.split(",") if x.strip()]
-            elif isinstance(value, (int, float)):
-                items = [value]
+                items = json.loads(s) if s.startswith("[") else s.split(",")
+            elif p.name == 'size' and p.length == 3 and isinstance(value, dict) and value and set(value) <= set('xyz'):
+                items = [value.get(k, p.default[i]) for i, k in enumerate('xyz')]
+            elif isinstance(value, (list, tuple)):
+                items = value
             else:
-                items = list(value)
-            v = [conv(x) for x in items]
-            if t == "floats" and not all(math.isfinite(x) for x in v):
-                raise ValueError
-            # Same rule as scalar "int": reject bools and fractional values instead of silently truncating.
-            if t == "ints" and any(isinstance(x, bool) or (isinstance(x, float) and x != int(x)) for x in items):
-                raise ValueError
+                items = [value]
+            v = [_number(x, t == "ints") for x in items]
             if p.length is not None and len(v) != p.length:
                 raise _bad(p, f"expected {p.length} values, got {len(v)}")
         elif t == "json":
-            if isinstance(value, (dict, list)):
-                v = value
-            else:
-                s = str(value).strip()
-                if s.startswith("@"):
-                    path = s[1:]
-                    check_workspace(path, f"param '{p.name}'")
-                    if not os.path.isfile(path):
-                        raise ToolError("INPUT_NOT_FOUND", f"param '{p.name}': json file not found: {path}")
-                    with open(path, encoding="utf-8") as f:
-                        v = json.load(f)
-                elif s.endswith(".json"):  # no JSON literal ends like this, so it can only be meant as a file
-                    check_workspace(s, f"param '{p.name}'")  # before isfile(): no existence oracle outside the jail
-                    if os.path.isfile(s):
-                        with open(s, encoding="utf-8") as f:
-                            v = json.load(f)
-                    else:
-                        v = json.loads(s)
-                else:
-                    v = json.loads(s)
+            v = _json_value(p, value)
         else:
             raise ToolError("INTERNAL", f"unknown param type {t}")
-    except ToolError:
-        raise
-    except (ValueError, TypeError, json.JSONDecodeError) as e:
-        raise _bad(p, f"cannot parse {value!r} ({e.__class__.__name__})")
+    except (ValueError, TypeError, OverflowError, RecursionError, OSError) as e:
+        raise _bad(p, f"cannot parse {t} ({e.__class__.__name__})") from e
 
     if p.choices is not None:
         vals = v if isinstance(v, list) else [v]
@@ -266,8 +309,9 @@ def coerce(p: P, value: Any) -> Any:
                 raise _bad(p, f"{x} < min {p.min}")
             if p.max is not None and x > p.max:
                 raise _bad(p, f"{x} > max {p.max}")
-    if t in PATH_TYPES:
-        check_workspace(v, f"param '{p.name}'")  # before the existence checks: no existence oracle outside the jail
+    if t in PATH_TYPES and os.path.exists(v):
+        if not (os.path.isdir(v) if t.startswith("dir_") else os.path.isfile(v)):
+            raise _bad(p, f"wrong path type: {v}")
     if t == "path_in" and not os.path.isfile(v):
         raise ToolError("INPUT_NOT_FOUND", f"param '{p.name}': file not found: {v}")
     if t == "dir_in" and not os.path.isdir(v):
@@ -353,18 +397,24 @@ def validate(t: Tool, kwargs: dict) -> dict:
         raise ToolError("BAD_ARGS", f"unknown params {unknown} for {t.name}", hint=f"valid params: {sorted(known)}")
     out = {}
     for p in t.params:
-        if p.name in kwargs and kwargs[p.name] is not None:
-            out[p.name] = coerce(p, kwargs[p.name])
+        if p.name in kwargs:
+            value = kwargs[p.name]
+            if p.name == "workdir" and isinstance(out.get("steps"), FileArray) and isinstance(value, (str, os.PathLike)) and value:
+                value = os.path.join(out["steps"].directory, os.path.expanduser(value))
+            out[p.name] = coerce(p, value)
         elif p.required:
             raise ToolError("BAD_ARGS", f"missing required param '{p.name}' for {t.name}", hint=p.help)
         else:
-            out[p.name] = p.default
+            out[p.name] = coerce(p, p.default)
+    if t.name == "pipe.run":  # only create the work directory once the entire recipe passes preflight
+        return out
     for p in t.params:
-        if p.type in ("path_out",) and out.get(p.name):
-            d = os.path.dirname(os.path.abspath(out[p.name]))
-            os.makedirs(d, exist_ok=True)
-        if p.type == "dir_out" and out.get(p.name):
-            os.makedirs(out[p.name], exist_ok=True)
+        if p.type in ("path_out", "dir_out") and out[p.name]:
+            d = out[p.name] if p.type == "dir_out" else os.path.dirname(os.path.abspath(out[p.name]))
+            try:
+                os.makedirs(d, exist_ok=True)
+            except OSError as e:
+                raise _bad(p, f"cannot create directory {d}: {e.strerror}") from e
     return out
 
 
@@ -440,16 +490,23 @@ def exec_cli(cmd: list[str], timeout_s: float, what: str, *, input: str | None =
     return p.returncode, p.stdout, p.stderr
 
 
+@contextmanager
+def staged_output(path):
+    """Publish only after the writer and its validation both succeed, on the same filesystem."""
+    directory = os.path.dirname(os.path.abspath(path))
+    with tempfile.TemporaryDirectory(prefix='.a3d-', dir=directory) as tmp:
+        candidate = os.path.join(tmp, os.path.basename(path))
+        yield candidate
+        if not os.path.isfile(candidate):
+            raise ToolError('PROCESSING_FAILED', f'no output written for {path}')
+        os.replace(candidate, path)
+
+
 def write_atomic(path: str, data: bytes) -> None:
     """Write through a sibling temp file + rename: a crash or a concurrent reader never sees a half-written output."""
-    tmp = f"{path}.tmp{os.getpid()}"
-    try:
-        with open(tmp, "wb") as f:
+    with staged_output(path) as tmp:
+        with open(tmp, 'wb') as f:
             f.write(data)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
 
 
 def available_ram_mb() -> int:
@@ -482,12 +539,20 @@ def parse_color(value: Any, default=(180, 180, 180, 255)) -> tuple[int, int, int
         raise bad
     if len(parts) not in (3, 4):
         raise ToolError("BAD_ARGS", f"color must have 3 or 4 components: {value!r}", hint="use '#rrggbb' or 'r,g,b' (0-1 or 0-255)")
+    if not all(math.isfinite(c) and 0 <= c <= 255 for c in parts):
+        raise bad
     if max(parts) <= 1.0:
         parts = [x * 255 for x in parts]
     parts = [int(round(min(255, max(0, x)))) for x in parts]
     if len(parts) == 3:
         parts.append(255)
     return tuple(parts)  # type: ignore
+
+
+def linear_rgba(value):
+    *rgb, a = parse_color(value)
+    components = (x / 255 for x in rgb)
+    return [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in components] + [a / 255]
 
 
 def cache_dir(*sub: str) -> str:

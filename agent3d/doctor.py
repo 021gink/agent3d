@@ -38,7 +38,7 @@ TOOL_NEEDS = {
     "img.silhouette": ["cv2", "manifold3d"],
     "img.relief": ["torch", "transformers"],
     "img.triposr": ["torch", "transformers", "triposr_weights"],
-    "video.frames": ["ffmpeg", "cv2"],
+    "video.frames": ["ffmpeg", "ffprobe", "cv2"],
     "video.sfm": ["pycolmap"],
     "ext.image_to_3d": ["FAL_KEY"],
     "look.library": [],
@@ -89,8 +89,9 @@ def _osmesa_ok():
 @tool("sys.doctor", level="stable",
       summary="Probe the environment: hardware, importable modules (+versions), offscreen GL, ffmpeg, Blender, model weights, external API keys (presence only). Run first in a new sandbox.",
       params=[P("render_check", "bool", True,
-                help="try a 32px OSMesa render; false leaves capabilities.osmesa and the tools that need it null (not probed)")])
-def doctor(render_check):
+                help="try a 32px OSMesa render; false leaves capabilities.osmesa and the tools that need it null (not probed)"),
+              P("fast", "bool", False, help="discover installed modules without importing them or rendering")])
+def doctor(render_check=True, fast=False):
     from .blender import find_blender
     from .gen_forma import FORMA_VERSION, forma_version
     from .img_triposr import paths
@@ -98,9 +99,16 @@ def doctor(render_check):
     from . import tripo as _tripo
     from . import web as _web
 
+    from importlib.util import find_spec
+
     mods = {}
+    if fast:
+        render_check = False
     for m in MODULES:
         try:
+            if fast:
+                mods[m] = "installed (not imported)" if find_spec(m) is not None else None
+                continue
             x = importlib.import_module(m)
             mods[m] = getattr(x, "__version__", "ok")
         except Exception as e:
@@ -111,6 +119,7 @@ def doctor(render_check):
     caps = {
         "osmesa": _osmesa_ok() if render_check else None,
         "ffmpeg": shutil.which("ffmpeg") is not None,
+        "ffprobe": shutil.which("ffprobe") is not None,
         "blender": find_blender(),
         "forma": forma_version(),
         "triposr_weights": os.path.isfile(os.path.join(md, "model.ckpt")) and os.path.isdir(os.path.join(src, "tsr")),
@@ -123,15 +132,17 @@ def doctor(render_check):
         "tripo": _tripo.find_cli(),
         "tripo_key": _tripo.key_present(),
     }
-    try:
+    if fast:
+        caps["cuda"] = None
+    elif mods.get("torch"):
         import torch
-
         caps["cuda"] = bool(torch.cuda.is_available())
-    except Exception:
-        pass
     have = {k: bool(v) for k, v in mods.items() if not k.endswith("_error")}
     have.update({k: bool(v) for k, v in caps.items()})
     unprobed = set() if render_check else {"osmesa"}  # skipped is not the same as missing
+
+    if fast:
+        unprobed.update(m for m in MODULES if mods.get(m))
 
     def _ready(needs):
         if not all(have.get(n, False) for n in needs if n not in unprobed):

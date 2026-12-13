@@ -118,11 +118,7 @@ def silhouette(input, out, width, thickness, mask, threshold, simplify_px, min_a
     im = load_rgba(input)
     m, used = compute_mask(im, mask, threshold)
     cnts, _ = cv2.findContours(m.astype(np.uint8) * 255, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
-    ys, xs = np.nonzero(m)
-    x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
-    s = width / float(x1 - x0)
-    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    polys = []
+    outlines = []
     for c in cnts:
         if cv2.contourArea(c) < min_area_px:
             continue
@@ -130,10 +126,14 @@ def silhouette(input, out, width, thickness, mask, threshold, simplify_px, min_a
             c = cv2.approxPolyDP(c, simplify_px, True)
         if len(c) < 3:
             continue
-        p = c[:, 0, :].astype(np.float64)
-        polys.append(np.c_[(p[:, 0] - cx) * s, (cy - p[:, 1]) * s])
-    if not polys:
+        if cv2.contourArea(c) > 0:
+            outlines.append(c[:, 0, :].astype(np.float64))
+    if not outlines:
         raise ToolError("PROCESSING_FAILED", "no usable contours", hint="lower min_area_px or change mask")
+    vertices = np.vstack(outlines)
+    cx, cy = (vertices.min(0) + vertices.max(0)) / 2
+    s = width / np.ptp(vertices[:, 0])
+    polys = [(p - [cx, cy]) * [s, -s] for p in outlines]
     cs = m3.CrossSection(polys, m3.FillRule.EvenOdd)
     man = shapes.extrude_cs(cs, thickness, edge, edge_size, axis="z")
     mesh = shapes.to_trimesh(man)
@@ -145,6 +145,19 @@ def silhouette(input, out, width, thickness, mask, threshold, simplify_px, min_a
     st = meshio.stats(mesh)
     st.update({"mask_mode": used, "contours": len(polys), "image_size": list(im.size), "meters_per_px": s})
     return {"outputs": files, "stats": st}
+
+
+def _boundary_edges(cell):
+    """Directed exterior edges of the two front-facing triangles in every retained cell."""
+    w = cell.shape[1] + 1
+    padded = np.pad(cell, 1)
+    edges = []
+    for adjacent, start, end in ((padded[1:-1, :-2], 0, w), (padded[2:, 1:-1], w, w+1),
+                                 (padded[1:-1, 2:], w+1, 1), (padded[:-2, 1:-1], 1, 0)):
+        row, col = np.nonzero(cell & ~adjacent)
+        base = row * w + col
+        edges.append(np.column_stack((base + start, base + end)))
+    return np.vstack(edges)
 
 
 _depth_pipe = None
@@ -207,12 +220,15 @@ def relief(input, out, width, depth, grid, mask, solid, base, smooth):
     if smooth > 0:
         dg = ndimage.gaussian_filter(dg, smooth)
     vals = dg[mg]
-    lo, hi = np.percentile(vals, 1), np.percentile(vals, 99)
+    if not len(vals) or not np.isfinite(vals).all():
+        raise ToolError('PROCESSING_FAILED', 'no finite foreground depth samples at this grid size')
+    lo, hi = np.percentile(vals, [1, 99])
     z = np.clip((dg - lo) / max(hi - lo, 1e-9), 0, 1)
     sx = width / (gw - 1)
     zmax = depth * width
     ii, jj = np.meshgrid(np.arange(gw), np.arange(gh))
-    V = np.c_[(ii.ravel() - (gw - 1) / 2) * sx, ((gh - 1) / 2 - jj.ravel()) * sx, z.ravel() * zmax]
+    sy = width * H / W / (gh - 1)
+    V = np.c_[(ii.ravel() - (gw - 1) / 2) * sx, ((gh - 1) / 2 - jj.ravel()) * sy, z.ravel() * zmax]
     UV = np.c_[ii.ravel() / (gw - 1), 1 - jj.ravel() / (gh - 1)]
     idx = np.arange(gw * gh).reshape(gh, gw)
     a, b, c, e = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
@@ -221,17 +237,15 @@ def relief(input, out, width, depth, grid, mask, solid, base, smooth):
     if len(F) == 0:
         raise ToolError("PROCESSING_FAILED", "mask left no geometry")
     w = []
+    used = np.flatnonzero(np.bincount(F.ravel()))
+    remap = -np.ones(len(V), int)
+    remap[used] = np.arange(len(used))
+    Vt, UVt, Ft = V[used], UV[used], remap[F]
     if solid:
-        used = np.unique(F)
-        remap = -np.ones(len(V), int)
-        remap[used] = np.arange(len(used))
-        Vt, UVt, Ft = V[used], UV[used], remap[F]
         n = len(Vt)
         Vb = Vt.copy()
         Vb[:, 2] = -base * width
-        directed = np.r_[Ft[:, [0, 1]], Ft[:, [1, 2]], Ft[:, [2, 0]]]
-        _, inv, cnt = np.unique(np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True)
-        i0, i1 = directed[cnt[inv.ravel()] == 1].T  # boundary edges keep the top face's winding
+        i0, i1 = remap[_boundary_edges(cell)].T  # boundary edges keep the top face's winding
         walls = np.r_[np.c_[i1, i0, i0 + n], np.c_[i1, i0 + n, i1 + n]]
         Fall = np.r_[Ft, Ft[:, ::-1] + n, walls]
         mesh = trimesh.Trimesh(np.r_[Vt, Vb], Fall, process=False)
@@ -239,11 +253,8 @@ def relief(input, out, width, depth, grid, mask, solid, base, smooth):
             mesh.fix_normals()
         uv = np.r_[UVt, UVt]
     else:
-        used = np.unique(F)
-        remap = -np.ones(len(V), int)
-        remap[used] = np.arange(len(used))
-        mesh = trimesh.Trimesh(V[used], remap[F], process=False)
-        uv = UV[used]
+        mesh = trimesh.Trimesh(Vt, Ft, process=False)
+        uv = UVt
     tex = im.convert("RGB")
     mesh.visual = trimesh.visual.TextureVisuals(uv=uv, image=tex)
     files = meshio.save(mesh, out)

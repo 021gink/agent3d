@@ -15,7 +15,7 @@ import copy
 import fnmatch
 import re
 
-from .core import ToolError
+from .core import P, ToolError, coerce
 
 # detail keys (all optional, 0 disables):
 #   noise          roughness/colour break-up amount 0-1           noise_scale  texture scale relative to object size
@@ -189,10 +189,9 @@ GROUND_TYPES = ["sweep", "floor", "shadow_catcher", "none"]
 
 
 def _norm_hex(s: str) -> str:
-    s = s.strip()
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", s):
-        raise ToolError("BAD_ARGS", f"colour must be '#rrggbb', got {s!r}")
-    return s.lower()
+    if not isinstance(s, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?', s.strip()):
+        raise ToolError('BAD_ARGS', f'expected #rrggbb or #rrggbbaa, got {s!r}')
+    return s.strip().lower()
 
 
 def resolve_material(spec) -> dict:
@@ -206,6 +205,8 @@ def resolve_material(spec) -> dict:
         return {**copy.deepcopy(MATERIALS[spec]), "preset": spec}
     if isinstance(spec, dict):
         base_name = spec.get("preset", "plastic_matte")
+        if not isinstance(base_name, str):
+            raise ToolError('BAD_ARGS', 'material preset must be a name')
         base = resolve_material(base_name)
         allowed = {"preset", "base_color", "metallic", "roughness", "clearcoat", "transmission", "ior", "emissive",
                    "emissive_strength", "subsurface", "sheen", "detail", "name"}
@@ -215,16 +216,26 @@ def resolve_material(spec) -> dict:
         out = base
         for k, v in spec.items():
             if k == "detail":
-                out["detail"] = {**out.get("detail", {}), **(v or {})}
-            elif k in ("base_color", "emissive"):
+                if not isinstance(v, dict):
+                    raise ToolError('BAD_ARGS', 'detail must be an object')
+                detail = dict(out.get('detail', {}))
+                for field, val in v.items():
+                    if field == 'edge_color':
+                        detail[field] = _norm_hex(val)
+                    elif field == 'pattern':
+                        detail[field] = coerce(P(field, required=True, choices=['none', 'brushed', 'grain', 'speckle', 'hex', 'knurl']), val)
+                    elif field in ('noise', 'noise_scale', 'edge_wear', 'cavity_dirt', 'bump'):
+                        detail[field] = coerce(P(field, 'float', required=True, min=0), val)
+                    else:
+                        raise ToolError('BAD_ARGS', f'unknown detail key {field!r}')
+                out['detail'] = detail
+            elif k in ('base_color', 'emissive'):
                 out[k] = _norm_hex(v)
-            elif k in ("preset", "name"):
-                out[k] = v
+            elif k in ('preset', 'name'):
+                out[k] = coerce(P(k, 'str', required=True), v)
             else:
-                out[k] = float(v)
-        for k in ("metallic", "roughness", "clearcoat", "transmission", "subsurface", "sheen"):
-            if k in out:
-                out[k] = max(0.0, min(1.0, float(out[k])))
+                maximum = None if k in ('ior', 'emissive_strength') else 1
+                out[k] = coerce(P(k, 'float', required=True, min=0, max=maximum), v)
         return out
     raise ToolError("BAD_ARGS", f"material spec must be a preset name, '#rrggbb' or object, got {type(spec).__name__}")
 
@@ -260,29 +271,25 @@ def assign(part_names: list[str], palette: str | None, mapping: dict | None, def
     roles = PALETTES[palette]["roles"] if palette else None
     result: dict[str, dict] = {}
     for i, name in enumerate(part_names):
-        spec = None
-        for pat, s in mapping.items():
-            if pat.startswith("role:"):
-                continue
-            if fnmatch.fnmatchcase(name.lower(), pat.lower()):
-                spec = s
-                break
-        role_name = name
-        if hint and (len(part_names) == 1 or GENERIC_NAME.match(name)):
-            role_name = f"{name} {hint}"
+        generic = bool(GENERIC_NAME.match(name))
+        role = role_for(f'{name} {hint}' if hint and (generic or len(part_names) == 1) else name)
+        spec = next((v for k, v in mapping.items() if k.lower() == name.lower()), None)
+        if spec is None:
+            spec = next((v for k, v in mapping.items() if not k.startswith('role:') and k != '*'
+                         and fnmatch.fnmatchcase(name.lower(), k.lower())), None)
+        # Explicit role overrides also work without a palette. The wildcard is a fallback, not a first match.
+        if spec is None:
+            spec = mapping.get(f'role:{role}', mapping.get('*'))
         if spec is None and roles is not None:
-            role = role_for(role_name)
-            # explicit role override in mapping, e.g. {"role:body": "chrome"}
-            spec = mapping.get(f"role:{role}", roles.get(role, roles["body"]))
-            # Without semantic names, alternate body/secondary so multi-part assemblies read as separate parts.
-            if role == "body" and len(part_names) > 1 and i % 3 == 2:
-                spec = mapping.get("role:secondary", roles.get("secondary", spec))
+            if generic and role == 'body' and len(part_names) > 1 and i % 3 == 2:
+                role = 'secondary'
+            spec = mapping.get(f'role:{role}', roles.get(role, roles['body']))
         if spec is None:
             spec = default
         if spec is not None:
             m = resolve_material(spec)
             m.setdefault("name", f"{name}_mat")
-            m["role"] = role_for(role_name)
+            m['role'] = role
             result[name] = m
     return result
 

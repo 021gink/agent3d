@@ -71,7 +71,7 @@ def ship_check(input, preset, require_traits, fail):
 @tool("ship.bundle", level="usable",
       summary="Package deliverables into a directory with manifest.json (bytes + SHA-256 per file, agent3d version, gate "
               "verdict for every GLB). Refuses to bundle a GLB that fails the --preset gate unless --force.",
-      params=[P("files", "json", required=True, help='JSON array of file paths, e.g. ["gear.glb", "gear.usdz", "sheet.png"]'),
+      params=[P("files", "json", required=True, container="array", help='JSON array of file paths, e.g. ["gear.glb", "gear.usdz", "sheet.png"]'),
               P("out_dir", "dir_out", required=True, help="bundle directory (must be empty or a previous bundle)"),
               P("name", "str", None, help="bundle name recorded in the manifest (default: out_dir basename)"),
               P("preset", "str", "web", choices=sorted(SHIP_PRESETS)),

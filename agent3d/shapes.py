@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 
-from .core import ToolError, check_workspace, parse_color
+from .core import P, ToolError, coerce, linear_rgba, path_value
 
 MAX_NODES = 2000
 MAX_SEGMENTS = 256
@@ -26,30 +26,29 @@ def Z_TO_Y(man):
 
 
 def seg(n) -> int:
-    n = int(n)
-    if not 3 <= n <= MAX_SEGMENTS:
-        raise ToolError("BAD_ARGS", f"segments must be in [3, {MAX_SEGMENTS}], got {n}")
-    return n
+    return coerce(P('segments', 'int', required=True, min=3, max=MAX_SEGMENTS), n)
 
 
 def _vec3(v, name, default=None, positive=False):
     if v is None:
         v = default
-    if isinstance(v, (int, float)):
-        v = [float(v)] * 3
-    try:
-        v = [float(x) for x in v]
-    except (TypeError, ValueError):
-        raise ToolError("BAD_ARGS", f"{name} must be a number or [x,y,z], got {v!r}")
-    if len(v) != 3:
-        raise ToolError("BAD_ARGS", f"{name} must have 3 components, got {len(v)}")
+    if isinstance(v, dict):
+        if not v or set(v) - set('xyz'):
+            raise ToolError('BAD_ARGS', f'{name}: use x, y, z components')
+        fallback = default if isinstance(default, (list, tuple)) else [default] * 3
+        v = [v.get(axis, fallback[i]) for i, axis in enumerate('xyz')]
+    elif isinstance(v, (int, float)):
+        v = [v] * 3
+    elif isinstance(v, np.ndarray):
+        v = v.tolist()
+    v = coerce(P(name, 'floats', required=True, length=3), v)
     if positive and min(v) <= 0:
         raise ToolError("BAD_ARGS", f"{name} must be > 0, got {v}")
     return v
 
 
 def _pos(v, name):
-    v = float(v)
+    v = coerce(P(name, 'float', required=True), v)
     if v <= 0:
         raise ToolError("BAD_ARGS", f"{name} must be > 0, got {v}")
     return v
@@ -61,8 +60,10 @@ def transform_matrix(t: dict | None) -> np.ndarray:
     """{"translate":[x,y,z], "rotate":[rx,ry,rz] (deg, applied X then Y then Z), "scale": s|[sx,sy,sz]} -> 4x4.
     Order: scale, then rotate, then translate."""
     M = np.eye(4)
-    if not t:
+    if t is None:
         return M
+    if not isinstance(t, dict):
+        raise ToolError('BAD_ARGS', 'transform must be an object')
     unknown = set(t) - {"translate", "rotate", "scale"}
     if unknown:
         raise ToolError("BAD_ARGS", f"unknown transform keys {sorted(unknown)}", hint="use translate/rotate/scale")
@@ -78,6 +79,13 @@ def transform_matrix(t: dict | None) -> np.ndarray:
     return M
 
 
+def transform_bounds(bounds, matrix):
+    low, high = bounds
+    center = matrix[:3, :3] @ ((low + high) * 0.5) + matrix[:3, 3]
+    half = np.abs(matrix[:3, :3]) @ ((high - low) * 0.5)
+    return center - half, center + half
+
+
 def apply_tf(man, t: dict | None):
     if not t:
         return man
@@ -88,11 +96,20 @@ def apply_tf(man, t: dict | None):
 def align_z_to(d: np.ndarray) -> np.ndarray:
     """Rotation matrix mapping +Z onto unit vector d."""
     z = np.array([0.0, 0.0, 1.0])
-    d = d / np.linalg.norm(d)
+    d = np.asarray(d, dtype=float)
+    if d.shape != (3,) or not np.isfinite(d).all() or not d.any():
+        raise ToolError('BAD_ARGS', 'expected a non-zero finite direction')
+    d = d / math.hypot(*d)
     v = np.cross(z, d)
-    c = float(np.dot(z, d))
-    if np.linalg.norm(v) < 1e-12:
+    c = float(d[2])
+    s = math.hypot(d[0], d[1])
+    if not s:
         return np.eye(3) if c > 0 else np.diag([1.0, -1.0, -1.0])
+    if c < -0.99:
+        # 1 + cos(theta) rounds to zero near pi; form the quaternion from the other half-angle.
+        from scipy.spatial.transform import Rotation
+        half_sin = math.sqrt((1 - c) / 2)
+        return Rotation.from_quat([*(v / s * half_sin), s / (2 * half_sin)]).as_matrix()
     vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
     return np.eye(3) + vx + vx @ vx * (1.0 / (1.0 + c))
 
@@ -112,6 +129,10 @@ def primitive(shape: str, size=None, radius=None, height=None, inner_radius=None
     m3 = _m3()
     M = m3.Manifold
     n = seg(segments)
+    sides = coerce(P('sides', 'int', required=True, min=3, max=64), sides)
+    bevel = coerce(P('bevel', 'float', required=True, min=0), bevel)
+    if inner_radius is not None:
+        inner_radius = _pos(inner_radius, 'inner_radius')
     size = _vec3(size, "size", 1.0, positive=True)
     sx, sy, sz = size
     if shape == "box":
@@ -178,14 +199,25 @@ def primitive(shape: str, size=None, radius=None, height=None, inner_radius=None
 
 def polygon_cs(outer, holes=None):
     m3 = _m3()
-    try:
-        outer = np.asarray(outer, dtype=np.float64)
-    except (TypeError, ValueError):
-        raise ToolError("BAD_ARGS", "polygon must be a list of [x, y] points")
-    if outer.ndim != 2 or outer.shape[1] != 2 or len(outer) < 3:
-        raise ToolError("BAD_ARGS", "polygon must have >= 3 [x, y] points")
-    if len(outer) > 20000:
-        raise ToolError("RESOURCE_LIMIT", "polygon has > 20000 points")
+    from shapely.geometry import Polygon
+    if holes is not None and not isinstance(holes, (list, tuple)):
+        raise ToolError('BAD_ARGS', 'holes must be an array of rings')
+    rings, total = [], 0
+    for ring in [outer, *(holes or [])]:
+        try:
+            points = np.asarray(ring, dtype=np.float64)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ToolError('BAD_ARGS', 'each ring must contain [x,y] pairs') from e
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) < 3 or not np.isfinite(points).all():
+            raise ToolError('BAD_ARGS', 'each ring needs >= 3 finite [x,y] pairs')
+        total += len(points)
+        if total > 20000:
+            raise ToolError('RESOURCE_LIMIT', 'profile exceeds 20000 points including holes')
+        rings.append(points)
+    outer, *holes = rings
+    poly = Polygon(outer, holes)
+    if not poly.is_valid or poly.area <= 0 or not poly.boundary.is_simple:
+        raise ToolError('BAD_ARGS', 'invalid or intersecting polygon rings; holes must be inside the outline')
 
     def area(p):
         return 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))
@@ -193,10 +225,7 @@ def polygon_cs(outer, holes=None):
     if area(outer) < 0:
         outer = outer[::-1]
     contours = [outer]
-    for h in holes or []:
-        h = np.asarray(h, dtype=np.float64)
-        if h.ndim != 2 or h.shape[1] != 2 or len(h) < 3:
-            raise ToolError("BAD_ARGS", "each hole must have >= 3 [x, y] points")
+    for h in holes:
         contours.append(h[::-1] if area(h) > 0 else h)
     cs = m3.CrossSection(contours, m3.FillRule.Positive)
     if cs.is_empty() or cs.area() <= 0:
@@ -210,6 +239,11 @@ def extrude_cs(cs, height: float, edge: str = "none", edge_size: float = 0.0, tw
     m3 = _m3()
     M = m3.Manifold
     h = _pos(height, "height")
+    if axis not in ('y', 'z') or edge not in ('none', 'round', 'chamfer'):
+        raise ToolError('BAD_ARGS', 'invalid extrusion axis or edge style')
+    twist = coerce(P('twist', 'float', required=True), twist)
+    scale_top = coerce(P('scale_top', 'float', required=True, min=0), scale_top)
+    edge_size = coerce(P('edge_size', 'float', required=True, min=0), edge_size)
     orient = Z_TO_Y if axis == "y" else (lambda m: m.translate((0, 0, -h / 2)))
     if edge == "none":
         st = (float(scale_top), float(scale_top))
@@ -264,13 +298,13 @@ def build_node(node, depth=0, counter=None, base_dir="."):
         if not isinstance(e, dict):
             raise ToolError("BAD_ARGS", "CSG 'extrude' must be an object with polygon/height/...")
         cs = polygon_cs(e.get("polygon"), e.get("holes"))
-        man = extrude_cs(cs, e.get("height", 1.0), e.get("edge", "none"), float(e.get("edge_size", 0.0)),
-                         float(e.get("twist", 0.0)), float(e.get("scale_top", 1.0)))
+        man = extrude_cs(cs, e.get("height", 1.0), e.get("edge", "none"), e.get("edge_size", 0.0),
+                         e.get("twist", 0.0), e.get("scale_top", 1.0))
     elif "op" in node:
         op = node["op"]
         kids = node.get("children") or []
-        if not kids:
-            raise ToolError("BAD_ARGS", f"op '{op}' needs children")
+        if not isinstance(kids, list) or not kids:
+            raise ToolError("BAD_ARGS", f"op '{op}' needs an array of children")
         ms = [build_node(k, depth + 1, counter, base_dir) for k in kids]
         if op == "union":
             man = m3.Manifold.batch_boolean(ms, m3.OpType.Add)
@@ -287,8 +321,9 @@ def build_node(node, depth=0, counter=None, base_dir="."):
 
         from .meshio import load_mesh, to_manifold
 
-        p = node["mesh"] if os.path.isabs(node["mesh"]) else os.path.join(base_dir, node["mesh"])
-        check_workspace(p, "CSG mesh leaf")  # a path inside the tree bypasses the typed-parameter check
+        if not isinstance(node['mesh'], str) or not node['mesh'].strip():
+            raise ToolError('BAD_ARGS', 'mesh must be a path')
+        p = path_value(os.path.join(base_dir, os.path.expanduser(node['mesh'])), 'CSG mesh leaf')
         if not os.path.isfile(p):
             raise ToolError("INPUT_NOT_FOUND", f"CSG mesh not found: {p}")
         man = to_manifold(load_mesh(p))
@@ -315,9 +350,9 @@ def to_trimesh(man):
 def material(mesh, color=None, metallic=0.0, roughness=0.6, name="mat"):
     import trimesh
 
-    rgba = parse_color(color)
+    rgba = linear_rgba(color)
     mat = trimesh.visual.material.PBRMaterial(
-        name=name, baseColorFactor=[c / 255.0 for c in rgba],
+        name=name, baseColorFactor=rgba, alphaMode='BLEND' if rgba[3] < 1 else None,
         metallicFactor=float(metallic), roughnessFactor=float(roughness), doubleSided=False)
     mesh.visual = trimesh.visual.TextureVisuals(material=mat)
     return mesh
@@ -329,9 +364,9 @@ def rock(radius=0.5, roughness=0.35, squash=0.7, detail=3, seed=0):
     import trimesh
 
     rng = np.random.default_rng(int(seed))
-    detail = int(detail)
-    if not 1 <= detail <= 5:
-        raise ToolError("BAD_ARGS", "rock detail must be in [1, 5]")
+    detail = coerce(P('detail', 'int', required=True, min=1, max=5), detail)
+    radius, squash = _pos(radius, 'radius'), _pos(squash, 'squash')
+    roughness = coerce(P('roughness', 'float', required=True, min=0, max=1), roughness)
     m = trimesh.creation.icosphere(subdivisions=detail, radius=1.0)
     v = m.vertices.copy()
     k = rng.normal(size=(12, 3)) * np.array([1.5, 1.5, 1.5])

@@ -326,11 +326,11 @@ def _check_actions(actions) -> list:
               "--expect_events turns it into a behavioural test.",
       params=[P("input", "path_in", required=True, help=".js / .mjs / .html / .glb"),
               P("duration", "float", 2.0, min=0.05, max=600),
-              P("actions", "json", None, help='timed actions, e.g. [{"at":0.2,"type":"select","target":"lid"}]'),
+              P("actions", "json", None, container="array", help='timed actions, e.g. [{"at":0.2,"type":"select","target":"lid"}]'),
               P("snapshot_frames", "ints", None, help="60 Hz tick indices to render into --out_strip, e.g. 0,12,60"),
               P("out_strip", "path_out", None, help="optional .png filmstrip or .gif of the snapshot frames"),
               P("out", "path_out", None, help="optional: write the full simulation report JSON here"),
-              P("expect_events", "json", None, help='events that must fire, e.g. ["select:lid", "onSelect:toggleTransform:lid"]'),
+              P("expect_events", "json", None, container="array", help='events that must fire, e.g. ["select:lid", "onSelect:toggleTransform:lid"]'),
               P("timeout_s", "float", 300.0, min=1, max=3600)],
       limits=["Deterministic 60 Hz stepping; no physics engine beyond three-live's built-in grounding/explode model."],
       requires=[CLI_REQUIRES])

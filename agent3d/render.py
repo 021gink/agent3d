@@ -1,11 +1,13 @@
 """render.preview / render.turntable: headless raster previews via pyrender + OSMesa (Mesa llvmpipe, CPU)."""
 from __future__ import annotations
 
+import atexit
 import math
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 
 import numpy as np
 
@@ -19,6 +21,14 @@ VIEWS = {
 MAX_PREVIEW_METALLIC = 0.3
 VIEW_SETS = {1: ["iso"], 2: ["front", "iso"], 4: ["front", "right", "back", "iso"],
              6: ["front", "right", "back", "left", "iso", "top"], 8: list(VIEWS)}
+_RENDERERS: dict = {}
+_GL_LOCK = threading.Lock()  # one OSMesa context per size, shared by every call in this process
+
+
+def world_normals(normals, T):
+    """Direction vectors through the inverse transpose, so non-uniform scale keeps them perpendicular."""
+    n = np.asarray(normals, dtype=float) @ np.linalg.inv(np.asarray(T, dtype=float)[:3, :3])
+    return n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)
 
 
 def look_at(eye, target, up=(0, 1, 0)):
@@ -55,12 +65,12 @@ def _build_scene(path, mode, smooth, bg):
             tris += len(g.faces)
             if mode == "normals":
                 g = g.copy()
-                n = g.face_normals @ T[:3, :3].T
-                n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+                n = world_normals(g.face_normals, T)
                 g.visual = trimesh.visual.ColorVisuals(g, face_colors=((n * 0.5 + 0.5) * 255).astype(np.uint8))
             elif mode == "clay":
-                g = g.copy()
-                g.visual = trimesh.visual.ColorVisuals(g, face_colors=np.tile([200, 200, 205, 255], (len(g.faces), 1)))
+                # Vertex colours: pyrender refuses face colours on smooth meshes.
+                g = trimesh.Trimesh(g.vertices, g.faces, process=False)
+                g.visual = trimesh.visual.ColorVisuals(g, vertex_colors=np.tile([200, 200, 205, 255], (len(g.vertices), 1)))
             else:
                 mat = getattr(g.visual, "material", None)
                 mf = getattr(mat, "metallicFactor", None)
@@ -77,7 +87,26 @@ def _build_scene(path, mode, smooth, bg):
     return scene, tscene.bounds, tris
 
 
-def _render_views(path, views, size, mode, smooth, bg, fov_deg=35.0):
+def _renderer(size):
+    pyrender = require("pyrender")
+    r = _RENDERERS.get(size)
+    if r is None:
+        try:
+            r = _RENDERERS[size] = pyrender.OffscreenRenderer(size, size)
+        except Exception as e:
+            raise ToolError("DEPENDENCY_MISSING", f"offscreen GL context failed: {e}",
+                            hint="needs PYOPENGL_PLATFORM=osmesa and mesa-libOSMesa (setup.sh installs it)")
+    return r
+
+
+@atexit.register
+def _release_renderers():
+    while _RENDERERS:
+        _RENDERERS.popitem()[1].delete()
+
+
+def _render_views(path, views, size, mode, smooth, bg, fov_deg=35.0, sink=None):
+    """Render each view; sink(index, name, rgb) receives frames as they finish instead of keeping them."""
     pyrender = require("pyrender")
     scene, bounds, tris = _build_scene(path, mode, smooth, bg)
     center = bounds.mean(0)
@@ -95,14 +124,10 @@ def _render_views(path, views, size, mode, smooth, bg, fov_deg=35.0):
         a, e = math.radians(az_deg), math.radians(max(-89.0, min(89.0, el_deg)))
         return center + dist * np.array([math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)])
 
-    try:
-        r = pyrender.OffscreenRenderer(size, size)
-    except Exception as e:
-        raise ToolError("DEPENDENCY_MISSING", f"offscreen GL context failed: {e}",
-                        hint="needs PYOPENGL_PLATFORM=osmesa and mesa-libOSMesa (setup.sh installs it)")
     images = []
-    try:
-        for name in views:
+    with _GL_LOCK:
+        r = _renderer(size)
+        for i, name in enumerate(views):
             az, el = VIEWS[name] if isinstance(name, str) else name
             eye = dirpos(az, el)
             scene.set_pose(cam_node, look_at(eye, center))
@@ -112,10 +137,43 @@ def _render_views(path, views, size, mode, smooth, bg, fov_deg=35.0):
             fg = depth > 0
             lum = color.astype(np.float32).mean(2)[fg]
             contrast = float(lum.std()) if lum.size > 10 else 0.0
+            if sink is not None:
+                sink(i, name, color)
+                color = None
             images.append((name, color, float(fg.mean()), contrast))
-    finally:
-        r.delete()
     return images, bounds, tris
+
+
+def gif_durations(frames, fps):
+    """Per-frame GIF delays in whole centiseconds that add up to the clip length frames / fps."""
+    total = round(100 * frames / fps)
+    return [10 * (total * (i + 1) // frames - total * i // frames) for i in range(frames)]
+
+
+def encode_frames(frames_dir, out, fps, crf=18):
+    """Encode f0000.png ... from frames_dir into .gif or .mp4 with the same timing for every tool."""
+    from PIL import Image
+
+    files = sorted(f for f in os.listdir(frames_dir) if f.startswith("f") and f.endswith(".png"))
+    if not files:
+        raise ToolError("PROCESSING_FAILED", "no frames were rendered")
+    if out.lower().endswith(".gif"):
+        def frames():
+            for f in files[1:]:
+                with Image.open(os.path.join(frames_dir, f)) as im:
+                    yield im.convert("RGB")
+        with Image.open(os.path.join(frames_dir, files[0])) as first:
+            first.convert("RGB").save(out, save_all=True, append_images=frames(),
+                                      duration=gif_durations(len(files), fps), loop=0)
+        return
+    if not shutil.which("ffmpeg"):
+        raise ToolError("DEPENDENCY_MISSING", "ffmpeg not found", hint="use .gif output")
+    # yuv420p needs even dimensions; an odd size (e.g. 385) made libx264 fail.
+    p = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(frames_dir, "f%04d.png"),
+                        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
+                        "-r", str(fps), "-movflags", "+faststart", out], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise ToolError("PROCESSING_FAILED", "ffmpeg encode failed", details={"stderr": p.stderr[-1500:]})
 
 
 def _label(img, text):
@@ -183,18 +241,9 @@ def turntable(input, out, frames, size, elevation, fps, mode):
     if ext == ".mp4" and not shutil.which("ffmpeg"):  # check before spending time rendering every frame
         raise ToolError("DEPENDENCY_MISSING", "ffmpeg not found", hint="use .gif output")
     views = [(360.0 * i / frames, elevation) for i in range(frames)]
-    images, _, _ = _render_views(input, views, size, mode, False, (0.93, 0.93, 0.95))
-    if ext == ".gif":
-        ims = [Image.fromarray(c) for _, c, _, _ in images]
-        ims[0].save(out, save_all=True, append_images=ims[1:], duration=int(1000 / fps), loop=0)
-    else:
-        with tempfile.TemporaryDirectory() as td:
-            for i, (_, c, _, _) in enumerate(images):
-                Image.fromarray(c).save(os.path.join(td, f"f{i:04d}.png"))
-            # yuv420p needs even dimensions; an odd --size (e.g. 385) made libx264 fail.
-            p = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(td, "f%04d.png"),
-                                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", out],
-                               capture_output=True, text=True)
-            if p.returncode != 0:
-                raise ToolError("PROCESSING_FAILED", "ffmpeg encode failed", details={"stderr": p.stderr[-1500:]})
+    with tempfile.TemporaryDirectory(prefix="a3d_turntable_") as td:
+        def save(i, _name, color):
+            Image.fromarray(color).save(os.path.join(td, f"f{i:04d}.png"))
+        _render_views(input, views, size, mode, False, (0.93, 0.93, 0.95), sink=save)
+        encode_frames(td, out, fps, crf=20)
     return {"outputs": [out], "stats": {"frames": frames, "size": size}}

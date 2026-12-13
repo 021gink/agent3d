@@ -76,8 +76,8 @@ def from_ml(ms, with_color=False):
       summary="Report mesh/point-cloud statistics: counts, bbox, watertight, manifoldness, boundary/non-manifold edges, components, volume, materials.",
       requires=["trimesh"],
       limits=["Scenes are flattened for topology stats (per-node stats not reported).", "Component count skipped above 2M faces."],
-      params=[IN])
-def inspect(input):
+      params=[IN, P('input_units', 'str', 'm', choices=['m', 'mm'], help='source units for volume_mm3')])
+def inspect(input, input_units='m'):
     import trimesh
 
     obj = meshio.load_any(input)
@@ -91,16 +91,16 @@ def inspect(input):
             if mat is not None:
                 mats.add(getattr(mat, "name", None) or id(mat))
         st["materials"] = len(mats)
-        if all(isinstance(g, trimesh.PointCloud) for g in obj.geometry.values()):
-            pts, cols = meshio.load_points(input)
-            st.update({"kind": "pointcloud", "points": len(pts), "has_color": cols is not None})
-            return {"stats": st}
-    if isinstance(obj, trimesh.PointCloud):
-        st.update({"kind": "pointcloud", "points": len(obj.vertices), "has_color": obj.colors is not None and len(obj.colors) > 0,
-                   "bbox_min": obj.bounds[0].round(6).tolist(), "bbox_max": obj.bounds[1].round(6).tolist()})
-        return {"stats": st}
-    mesh = meshio.load_mesh(input, allow_empty=True)
-    st.update({"kind": "mesh", **meshio.stats(mesh)})
+    if isinstance(obj, trimesh.PointCloud) or (isinstance(obj, trimesh.Scene) and
+            all(isinstance(g, trimesh.PointCloud) for g in obj.geometry.values())):
+        pts, cols = meshio.as_points(obj)
+        st.update({'kind': 'pointcloud', 'points': len(pts), 'has_color': cols is not None,
+                   'bbox_min': pts.min(0).round(6).tolist(), 'bbox_max': pts.max(0).round(6).tolist()})
+        return {'stats': st}
+    mesh = meshio.as_mesh(obj)
+    st.update({'kind': 'mesh', **meshio.stats(mesh)})
+    if mesh.is_volume:
+        st['volume_mm3'] = float(mesh.volume) * (1e9 if input_units == 'm' else 1)
     w = []
     if not st.get("watertight", False):
         w.append("not watertight: not printable / booleans may fail; see post.watertight")
@@ -128,6 +128,8 @@ def repair(input, out, max_hole_edges, min_component_ratio):
     m.update_faces(m.nondegenerate_faces())
     m.update_faces(m.unique_faces())
     m.remove_unreferenced_vertices()
+    if not len(m.faces):
+        raise ToolError('INPUT_INVALID', 'no non-degenerate faces to repair')
     ms = to_ml(m)
     for f, kw in [("meshing_remove_duplicate_vertices", {}), ("meshing_remove_null_faces", {}),
                   ("meshing_repair_non_manifold_edges", {"method": 0}), ("meshing_repair_non_manifold_vertices", {}),
@@ -179,7 +181,7 @@ def decimate(input, out, target_faces, ratio, preserve_boundary, preserve_topolo
         w.append(f"target {target} >= input faces {n0}; mesh unchanged")
         r = mesh
     else:
-        ms = to_ml(mesh)
+        ms = to_ml(meshio.welded(mesh))
         ms.apply_filter("meshing_decimation_quadric_edge_collapse", targetfacenum=target, qualitythr=float(quality),
                         preserveboundary=bool(preserve_boundary), preservetopology=bool(preserve_topology),
                         preservenormal=True, optimalplacement=True, autoclean=True)
@@ -274,12 +276,11 @@ def watertight(input, out, method, resolution, target_faces):
             r.fix_normals()
         w.append(f"voxel remesh at resolution {resolution}: detail below {mesh.extents.max() / resolution:.4g} units is lost")
     restore_visual(r, snap)
-    files = meshio.save(r, out)
     st = meshio.stats(r)
     st["method_used"] = used
-    if not st["watertight"]:
+    if not st.get('watertight'):
         raise ToolError("PROCESSING_FAILED", "result is not watertight", details=st)
-    return {"outputs": files, "stats": st, "warnings": w}
+    return {"outputs": meshio.save(r, out), "stats": st, "warnings": w}
 
 
 UNITS = {"m": 1.0, "cm": 0.01, "mm": 0.001, "in": 0.0254, "ft": 0.3048}
@@ -288,6 +289,7 @@ UP_TO_Y = {  # rotation matrices mapping the given up-axis to +Y (right-handed)
     "z": np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float),
     "-z": np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=float),
     "x": np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]], dtype=float),
+    "-x": np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]], dtype=float),
     "-y": np.diag([1.0, -1.0, -1.0]),
 }
 
@@ -387,7 +389,12 @@ def pc2mesh(input, out, method, depth, trim, voxel_downsample):
         pc.colors = o3d.utility.Vector3dVector(cols.astype(np.float64) / 255.0)
     if voxel_downsample > 0:
         pc = pc.voxel_down_sample(voxel_downsample)
-    diag = float(np.linalg.norm(pts.max(0) - pts.min(0)))
+    reduced = np.asarray(pc.points)
+    if len(reduced) < 100:
+        raise ToolError('INPUT_INVALID', f'only {len(reduced)} points after downsampling; need >= 100')
+    diag = float(np.linalg.norm(np.ptp(reduced, axis=0)))
+    if diag <= 0:
+        raise ToolError('INPUT_INVALID', 'point cloud has zero extent')
     pc.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=diag * 0.03, max_nn=30))
     pc.orient_normals_consistent_tangent_plane(15)
     spacing = float(np.mean(np.asarray(pc.compute_nearest_neighbor_distance())))

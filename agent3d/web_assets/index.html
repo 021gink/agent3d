@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,7 +9,7 @@
   {"imports": {"three": "./three/build/three.module.js", "three/addons/": "./three/examples/jsm/"}}
   </script>
   <style>
-    :root { --bg: #cfd1d4; --ink: #1d2024; --muted: #5b6068; --panel: rgba(255,255,255,0.82); --line: rgba(29,32,36,0.12); }
+    :root { --bg: #cfd1d4; --ink: #1d2024; --muted: #4c515a; --panel: rgba(255,255,255,0.94); --line: rgba(29,32,36,0.12); }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
       font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
     #a3d-canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
@@ -19,25 +19,36 @@
     #a3d-ui[hidden] { display: none; }
     .a3d-id { display: flex; flex-direction: column; min-width: 0; }
     #a3d-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #a3d-meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+    #a3d-meta { color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: balance; }
     .a3d-modes { display: flex; gap: 6px; flex-wrap: wrap; }
-    .a3d-modes button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line);
+    .a3d-modes button { font: inherit; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line);
       background: transparent; color: var(--ink); cursor: pointer; }
     .a3d-modes button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
-    .a3d-modes button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+    .a3d-modes button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+    #a3d-canvas:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
+    #a3d-error { position: fixed; top: 20px; left: 20px; right: 20px; padding: 12px; background: var(--panel); }
+    .a3d-modes button { min-height: 40px; font-size: 14px; }
+    #a3d-meta { font-size: 14px; }
+    @media (max-width: 640px) {
+      #a3d-ui { left: 10px; right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); padding: 12px; }
+      .a3d-modes { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+      .a3d-id { max-width: 100%; }
+    }
   </style>
 </head>
 <body>
   <main>
-    <canvas id="a3d-canvas" aria-label="Interactive 3D model viewer. Drag to orbit, scroll to zoom."></canvas>
+    <canvas id="a3d-canvas" tabindex="0" aria-label="三维模型。方向键环绕，加减键缩放，数字键 1 至 4 切换模式，空格切换旋转，Home 复位。"></canvas>
+    <p id="a3d-error" role="alert" hidden>模型加载失败，请检查模型文件和依赖资源。</p>
     <div id="a3d-ui" hidden>
       <div class="a3d-id"><span id="a3d-title"></span><span id="a3d-meta"></span></div>
-      <div class="a3d-modes" role="group" aria-label="Display mode">
-        <button type="button" data-mode="beauty" aria-pressed="true">Beauty</button>
-        <button type="button" data-mode="clay" aria-pressed="false">Clay</button>
-        <button type="button" data-mode="normals" aria-pressed="false">Normals</button>
-        <button type="button" data-mode="wireframe" aria-pressed="false">Wire</button>
-        <button type="button" id="a3d-rotate" aria-pressed="false">Turntable</button>
+      <div class="a3d-modes" role="group" aria-label="显示模式">
+        <button type="button" data-mode="beauty" aria-pressed="true">材质</button>
+        <button type="button" data-mode="clay" aria-pressed="false">白模</button>
+        <button type="button" data-mode="normals" aria-pressed="false">法线</button>
+        <button type="button" data-mode="wireframe" aria-pressed="false">线框</button>
+        <button type="button" id="a3d-rotate" aria-pressed="false">自动旋转</button>
+        <button type="button" id="a3d-reset">复位</button>
       </div>
     </div>
   </main>

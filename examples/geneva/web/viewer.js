@@ -22,7 +22,9 @@ const cfg = Object.assign({
   rig: { camera: { az: 35, el: 18, lens: 60 }, lights: [], web: { env: 'room', env_intensity: 1, background: '#cfd1d4', exposure: 1 } },
   framing: 1.15, shadows: true,
 }, window.__A3D_CONFIG || {});
-for (const k of ['model', 'mode', 'title']) if (qs.has(k)) cfg[k] = qs.get(k);
+for (const k of ['mode', 'title']) if (qs.has(k)) cfg[k] = qs.get(k);
+// URLSearchParams decodes the query layer. Encode literal filename components for the HTTP path.
+if (qs.has('model')) cfg.model = qs.get('model').split('/').map(encodeURIComponent).join('/');
 if (qs.has('snap')) { cfg.ui = false; cfg.autorotate = false; }
 if (qs.has('autorotate')) cfg.autorotate = qs.get('autorotate') !== '0';
 const web = Object.assign({ env: 'room', env_intensity: 1, background: '#cfd1d4', exposure: 1 }, cfg.rig.web || {});
@@ -42,7 +44,10 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(web.background);
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+const room = new RoomEnvironment();
+scene.environment = pmrem.fromScene(room, 0.04).texture;
+room.dispose();
+pmrem.dispose();
 scene.environmentIntensity = web.env_intensity;
 
 const lens = (cfg.rig.camera && cfg.rig.camera.lens) || 50;
@@ -76,6 +81,7 @@ scene.add(ground);
 let subject = null, radius = 1, target = new THREE.Vector3(), originalMaterials = new Map();
 
 function buildLights(camAz) {
+  lightRig.children.forEach(light => light.shadow?.dispose());
   lightRig.clear();
   const lights = (cfg.rig.lights && cfg.rig.lights.length) ? cfg.rig.lights
     : [{ name: 'sun', az: 40, el: 50, power: 900, color_k: 5600 }];
@@ -88,7 +94,7 @@ function buildLights(camAz) {
       d.shadow.mapSize.set(2048, 2048);
       d.shadow.radius = 6;
       d.shadow.bias = -0.0004;
-      d.shadow.normalBias = 0.02;
+      d.shadow.normalBias = radius * 0.005;
       const s = d.shadow.camera; s.left = s.bottom = -radius * 2.5; s.right = s.top = radius * 2.5;
       s.near = radius * 0.5; s.far = radius * 14; s.updateProjectionMatrix();
     }
@@ -97,9 +103,9 @@ function buildLights(camAz) {
   if (web.sun) lightRig.add(new THREE.HemisphereLight(0xbcd3ff, 0x6b5a45, 0.6));
 }
 
-let corners = [];
+let corners = [], fit = 1;
 
-function setView(az, el) {
+function setView(az, el, zoom = 1) {
   // Exact perspective fit of the bbox corners: for each corner p (relative to target) with view dir v,
   // right r and up u, the camera distance must satisfy |p.r| <= tan(h/2) (d - p.v), same for u with tan(v/2).
   const tv = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2), th = tv * camera.aspect;
@@ -112,11 +118,14 @@ function setView(az, el) {
     const p = c.clone().sub(target);
     dist = Math.max(dist, Math.abs(p.dot(r)) / th + p.dot(v), Math.abs(p.dot(u)) / tv + p.dot(v));
   }
-  dist *= (cfg.framing || 1.15);
-  camera.position.copy(v.multiplyScalar(dist)).add(target);
-  camera.near = dist / 100; camera.far = dist * 20; camera.updateProjectionMatrix();
+  fit = dist * (cfg.framing || 1.15);
+  camera.position.copy(v.multiplyScalar(fit * zoom)).add(target);
+  controls.minDistance = fit * 0.05;
+  controls.maxDistance = fit * 12;
+  camera.near = fit / 1000; camera.far = fit * 20; camera.updateProjectionMatrix();
   controls.target.copy(target); controls.update();
   buildLights(az);
+  invalidate();
 }
 
 // Created once and shared by every mesh: switching modes must not allocate (and leak) GPU materials.
@@ -128,6 +137,8 @@ const overrideMaterials = {
 
 function applyMode(mode) {
   if (!subject) return;
+  if (mode !== 'beauty' && !Object.hasOwn(overrideMaterials, mode)) mode = 'beauty';
+  invalidate();
   subject.traverse((o) => {
     if (!o.isMesh) return;
     if (!originalMaterials.has(o)) originalMaterials.set(o, o.material);
@@ -178,23 +189,94 @@ function renderFrames(n = 2) {
   });
 }
 
+let scheduled = false;
+function invalidate() {
+  if (scheduled || !cfg.ui || !api.ready || document.hidden) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    if (document.hidden) return;
+    controls.update(); // damping emits change until the camera stops
+    renderer.render(scene, camera);
+    if (controls.autoRotate) invalidate();
+  });
+}
+controls.addEventListener('change', invalidate);
+document.addEventListener('visibilitychange', invalidate);
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
+  if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  if (!api.ready) return;
+  const pan = controls.target.clone().sub(target);
+  setView(THREE.MathUtils.radToDeg(controls.getAzimuthalAngle()),
+    90 - THREE.MathUtils.radToDeg(controls.getPolarAngle()), controls.getDistance() / fit);
+  controls.target.add(pan); camera.position.add(pan);
+  invalidate();
 }
 window.addEventListener('resize', resize);
+
+function toggleRotation(on = !controls.autoRotate) {
+  controls.autoRotate = on;
+  document.getElementById('a3d-rotate').setAttribute('aria-pressed', String(on));
+  invalidate();
+}
+
+function keyboard(event) {
+  if (!api.ready || event.ctrlKey || event.altKey || event.metaKey) return;
+  const offset = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+  const step = Math.PI / 24;
+  switch (event.key) {
+    case 'ArrowRight': offset.theta += step; break;
+    case 'ArrowLeft': offset.theta -= step; break;
+    case 'ArrowUp': offset.phi -= step; break;
+    case 'ArrowDown': offset.phi += step; break;
+    case '+': case '=': offset.radius *= 0.88; break;
+    case '-': offset.radius /= 0.88; break;
+    case 'Home': setView(cfg.rig.camera.az ?? 35, cfg.rig.camera.el ?? 18); break;
+    case ' ': toggleRotation(); break;
+    case '1': case '2': case '3': case '4':
+      applyMode(['beauty', 'clay', 'normals', 'wireframe'][Number(event.key) - 1]); break;
+    default: return;
+  }
+  event.preventDefault();
+  if (event.key.startsWith('Arrow') || ['+', '=', '-'].includes(event.key)) {
+    toggleRotation(false);
+    offset.makeSafe();
+    camera.position.setFromSpherical(offset).add(controls.target);
+    controls.update();
+    invalidate();
+  }
+}
 
 function buildUi(stats) {
   if (!cfg.ui) return;
   const bar = document.getElementById('a3d-ui');
   bar.hidden = false;
   document.getElementById('a3d-title').textContent = cfg.title || cfg.model.split('/').pop();
-  document.getElementById('a3d-meta').textContent =
-    `${stats.triangles.toLocaleString()} tris · ${stats.materials} materials · ${stats.size_m.map((v) => v.toFixed(3)).join(' × ')} m`;
+  const chinese = navigator.language.toLowerCase().startsWith('zh');
+  if (!chinese) {
+    document.documentElement.lang = 'en';
+    const labels = { beauty: 'Beauty', clay: 'Clay', normals: 'Normals', wireframe: 'Wire' };
+    bar.querySelectorAll('[data-mode]').forEach(b => { b.textContent = labels[b.dataset.mode]; });
+    bar.querySelector('.a3d-modes').setAttribute('aria-label', 'Display mode');
+    document.getElementById('a3d-rotate').textContent = 'Turntable';
+    document.getElementById('a3d-reset').textContent = 'Reset';
+    canvas.setAttribute('aria-label', 'Interactive 3D model viewer. Arrow keys to orbit, +/- to zoom, 1–4 to change mode, Space to rotate and Home to reset.');
+  }
+  const counts = chinese ? `${stats.triangles.toLocaleString()} 个三角面 · ${stats.materials} 种材质` :
+    `${stats.triangles.toLocaleString()} tris · ${stats.materials} material${stats.materials === 1 ? '' : 's'}`;
+  document.getElementById('a3d-meta').textContent = `${counts} · ${stats.size_m.map(v => v.toFixed(3)).join(' × ')} m`;
   bar.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => applyMode(b.dataset.mode)));
   const rot = document.getElementById('a3d-rotate');
   rot.setAttribute('aria-pressed', String(controls.autoRotate));
-  rot.addEventListener('click', () => { controls.autoRotate = !controls.autoRotate; rot.setAttribute('aria-pressed', String(controls.autoRotate)); });
+  rot.addEventListener('click', () => toggleRotation());
+  canvas.addEventListener('keydown', keyboard);
+  canvas.addEventListener('pointerdown', () => canvas.focus({ preventScroll: true }));
+  document.getElementById('a3d-reset').addEventListener('click', () => {
+    toggleRotation(false);
+    setView(cfg.rig.camera.az ?? 35, cfg.rig.camera.el ?? 18);
+  });
 }
 
 const draco = new DRACOLoader().setDecoderPath(new URL('./three/examples/jsm/libs/draco/gltf/', location.href).href);
@@ -220,9 +302,13 @@ loader.load(cfg.model, async (gltf) => {
     api.stats = stats;
     buildUi(stats);
     api.ready = true;
-    const loop = () => { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); };
-    if (cfg.ui) loop();
-  } catch (e) { api.error = String(e && e.stack || e); }
-}, undefined, (e) => { api.error = 'load failed: ' + String(e && e.message || e); });
+    invalidate();
+  } catch (e) { loadError(e); }
+}, undefined, loadError);
 
-Object.assign(api, { setView, applyMode, renderFrames, scene, camera, renderer });
+function loadError(error) {
+  api.error = 'load failed: ' + String(error?.message || error);
+  document.getElementById('a3d-error').hidden = false;
+}
+
+Object.assign(api, { setView, applyMode, renderFrames, scene, camera, renderer, controls });

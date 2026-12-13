@@ -124,7 +124,7 @@ COMMON = [P("input", "str", required=True, help="prompt text, image or model fil
           P("model", "str", None, help="force a model version, e.g. tripo-v3.5"),
           P("seed", "int", None, min=0),
           P("candidates", "int", 1, min=1, max=8),
-          P("params", "json", None, help="extra API parameters as a JSON object (-p key=value)")]
+          P("params", "json", None, container="object", help="extra API parameters as a JSON object (-p key=value)")]
 
 
 def plan(input, scenario, then, model, seed, candidates, params, timeout_s=60.0) -> dict:

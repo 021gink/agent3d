@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .core import P, ToolError, tool
+from .core import P, ToolError, coerce, tool
 from . import shapes
 from .gen_basic import COMMON_OUT, finish
 
@@ -20,10 +20,23 @@ PRESET_PARAMS = {
 
 
 def _merge(defaults: dict, params: dict) -> dict:
+    if not isinstance(params, dict):
+        raise ToolError('BAD_ARGS', 'preset params must be an object')
     unknown = set(params) - set(defaults)
     if unknown:
         raise ToolError("BAD_ARGS", f"unknown preset params {sorted(unknown)}", hint=f"valid: {sorted(defaults)}")
-    return {**defaults, **params}
+    out = dict(defaults)
+    for key, value in params.items():
+        if key == 'size':
+            out[key] = shapes._vec3(value, key, defaults[key], positive=True)
+        elif key == 'path':
+            if not isinstance(value, list):
+                raise ToolError('BAD_ARGS', 'path must contain 3D points')
+            out[key] = [shapes._vec3(pt, key) for pt in value]
+        else:
+            typ = type(defaults[key]).__name__
+            out[key] = coerce(P(key, typ, required=True, min=0), value)
+    return out
 
 
 def _m3():
@@ -243,7 +256,12 @@ def greeble(size, count, max_height, cell, seed=0, **_):
     rng = np.random.default_rng(int(seed))
     sx, sy, sz = shapes._vec3(size, "size", positive=True)
     c = shapes._pos(cell, "cell")
-    nx, nz = int(sx // c), int(sz // c)
+    # 0.3 / 0.1 can be one ULP below 3. Do not round genuinely partial cells up.
+    if max(sx, sz) / c > 4001:
+        raise ToolError('RESOURCE_LIMIT', 'too many greeble cells')
+    nx, nz = (math.floor(math.nextafter(length / c, math.inf)) for length in (sx, sz))
+    if min(nx, nz) < 1:
+        raise ToolError('BAD_ARGS', 'cell does not fit the plate')
     if nx * nz > 4000:
         raise ToolError("RESOURCE_LIMIT", "too many greeble cells (size/cell)^2 > 4000")
     k = min(int(count), nx * nz)
@@ -271,9 +289,11 @@ BUILDERS = {"gear": gear, "pipe": pipe, "panel": panel, "crate": crate, "bracket
 
 
 def build(preset: str, params: dict | None, seed: int = 0):
-    if preset not in BUILDERS:
+    if not isinstance(preset, str) or preset not in BUILDERS:
         raise ToolError("BAD_ARGS", f"unknown preset {preset!r}", hint=f"one of {sorted(BUILDERS)}")
-    p = _merge(PRESET_PARAMS[preset], params or {})
+    p = _merge(PRESET_PARAMS[preset], {} if params is None else params)
+    if p.get('pressure_angle', 0) >= 90 or p.get('lightening_holes', 0) > 400 or seed < 0:
+        raise ToolError('BAD_ARGS', 'invalid gear parameters or negative seed')
     return BUILDERS[preset](seed=seed, **p)
 
 
@@ -287,7 +307,7 @@ def build(preset: str, params: dict | None, seed: int = 0):
               "Preset defaults: " + "; ".join(f"{k}={v}" for k, v in PRESET_PARAMS.items())],
       params=[
           P("preset", "str", required=True, choices=sorted(BUILDERS)),
-          P("params", "json", None, help="preset parameters as JSON object; see limits for defaults"),
+          P("params", "json", None, container="object", help="preset parameters as JSON object; see limits for defaults"),
           P("seed", "int", 0, help="used by greeble"),
           *COMMON_OUT,
       ])

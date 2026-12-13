@@ -16,7 +16,7 @@ import os
 import sys
 import traceback
 
-from .core import LEVELS, VERSION, list_tools, run
+from .core import LEVELS, VERSION, ToolError, list_tools, run
 
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 TYPE_SCHEMA = {
@@ -46,9 +46,14 @@ def _schema(params: list[dict]) -> dict:
                 s["items"] = {**s.get("items", {}), "enum": p["choices"]}
             else:
                 s["enum"] = p["choices"]
+        if p["type"] == "json":
+            s["type"] = p["container"]
         for k_src, k_dst in (("min", "minimum"), ("max", "maximum")):
-            if k_src in p and p["type"] in ("int", "float"):
-                s[k_dst] = p[k_src]
+            if k_src in p:
+                if p["type"] in ("ints", "floats"):
+                    s["items"] = {**s["items"], k_dst: p[k_src]}
+                else:
+                    s[k_dst] = p[k_src]
         if "length" in p:
             s["minItems"] = s["maxItems"] = p["length"]
         if not p["required"] and p.get("default") is not None:
@@ -113,13 +118,16 @@ class Server:
 
     def call_tool(self, params: dict) -> dict:
         name = params.get("name", "")
-        tool = self.names.get(name) or (name if name in self.names.values() else None)
-        if tool is None:
-            return {"isError": True, "content": [{"type": "text", "text": f"unknown tool {name!r}"}]}
-        arguments = params.get("arguments") or {}
-        if not isinstance(arguments, dict):
-            return {"isError": True, "content": [{"type": "text", "text": "arguments must be an object"}]}
-        res = run(tool, **arguments)
+        tool = self.names.get(name) if isinstance(name, str) else None
+        if tool is None and name in self.names.values():
+            tool = name
+        arguments = params.get("arguments", {})
+        if tool is None or not isinstance(arguments, dict):
+            message = f"unknown tool {name!r}" if tool is None else "arguments must be an object"
+            res = {"ok": False, "tool": tool or name, "elapsed_s": 0,
+                   "error": ToolError("BAD_ARGS", message).to_dict()}
+        else:
+            res = run(tool, **arguments)
         content = [{"type": "text", "text": json.dumps(res, ensure_ascii=False, default=str)}]
         if self.images and res.get("ok"):
             for p in res.get("outputs", []):

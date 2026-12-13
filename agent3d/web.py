@@ -181,6 +181,7 @@ def _vendor_three(src_three: str, dst_three: str) -> list[str]:
                 stack.append(os.path.join("build", "three.module.js"))
             elif spec.startswith("."):
                 stack.append(os.path.join(os.path.dirname(rel), spec))
+    seen.add('LICENSE')
     copied = []
     for rel in sorted(seen):
         d = os.path.join(dst_three, rel)
@@ -190,10 +191,11 @@ def _vendor_three(src_three: str, dst_three: str) -> list[str]:
     draco_rel = os.path.join("examples", "jsm", "libs", "draco", "gltf")
     for f in DRACO_DECODER_FILES:  # DRACOLoader fetches these; the 954 KB draco_encoder.js is never loaded
         src = os.path.join(src_three, draco_rel, f)
-        if os.path.isfile(src):
-            os.makedirs(os.path.join(dst_three, draco_rel), exist_ok=True)
-            shutil.copyfile(src, os.path.join(dst_three, draco_rel, f))
-            copied.append(os.path.join(draco_rel, f))
+        if not os.path.isfile(src):
+            raise ToolError('DEPENDENCY_MISSING', f'missing Three.js decoder file {f}')
+        os.makedirs(os.path.join(dst_three, draco_rel), exist_ok=True)
+        shutil.copyfile(src, os.path.join(dst_three, draco_rel, f))
+        copied.append(os.path.join(draco_rel, f))
     return copied
 
 
@@ -205,11 +207,18 @@ def _vendor_three(src_three: str, dst_three: str) -> list[str]:
               "Reads .glb only; textures must be embedded (look.apply output is)."],
       params=[P("input", "path_in", required=True, help=".glb"), P("out_dir", "dir_out", required=True),
               P("rig", "str", "studio", choices=sorted(looks.RIGS)), P("title", "str", ""),
-              P("background", "str", None, help="#rrggbb"), P("autorotate", "bool", True),
+              P("background", "str", None, help="#rrggbb"), P("autorotate", "bool", False),
               P("offline", "str", "auto", choices=["auto", "true", "false"], help="vendor three.js into the folder (auto: when available locally)")])
 def web_package(input, out_dir, rig, title, background, autorotate, offline):
     if not input.lower().endswith(".glb"):
         raise ToolError("INPUT_INVALID", "web.package needs a .glb", hint="post.convert or look.apply to .glb first")
+    from . import glbio
+    doc, blob = glbio.read_glb(input)
+    problems = glbio.problems(doc, blob)
+    if problems:
+        raise ToolError('INPUT_INVALID', 'viewer requires a valid self-contained GLB', details={'problems': problems})
+    if not glbio.summary(doc, blob)['mesh_nodes']:
+        raise ToolError('INPUT_INVALID', 'the default scene has no model to display')
     src_three = three_dir()
     vendor = offline == "true" or (offline == "auto" and src_three is not None)
     if offline == "true" and not src_three:
@@ -245,6 +254,8 @@ def web_package(input, out_dir, rig, title, background, autorotate, offline):
         f.write(html)
     with open(os.path.join(out_dir, "viewer.js"), "w", encoding="utf-8") as f:
         f.write(viewer_js)
-    return {"outputs": [index, os.path.join(out_dir, "viewer.js"), model_dst],
-            "stats": {"three": three_version() if vendor else THREE_VERSION, "vendored": vendor, "vendored_files": len(copied),
+    dependencies = [os.path.join(out_dir, 'three', p) for p in copied]
+    return {"outputs": [index, os.path.join(out_dir, "viewer.js"), model_dst, *dependencies],
+            "stats": {'dependencies': dependencies if vendor else [CDN],
+                      "three": three_version() if vendor else THREE_VERSION, "vendored": vendor, "vendored_files": len(copied),
                       "serve": f"cd {out_dir} && python -m http.server 8000  ->  http://localhost:8000/", "rig": rig}}

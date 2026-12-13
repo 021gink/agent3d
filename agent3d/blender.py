@@ -45,6 +45,8 @@ meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
 if args["op"] == "bevel":
     import bmesh
     for o in meshes:
+        if o.data.users > 1:
+            o.data = o.data.copy()
         # glTF import splits vertices along flat-shaded edges; weld them or the bevel sees loose faces.
         bm = bmesh.new(); bm.from_mesh(o.data)
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)

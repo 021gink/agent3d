@@ -144,14 +144,16 @@ def smooth_by_angle(me, angle):
 
 def stage_cleanup(objs, opt):
     angle = math.radians(opt.get("smooth_angle", 30.0))
-    for o in objs:
-        me = o.data
+    for me in dict.fromkeys(o.data for o in objs):
         bm = bmesh.new()
-        bm.from_mesh(me)
-        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=opt.get("weld", 1e-6))
-        bm.to_mesh(me)
-        bm.free()
+        try:
+            bm.from_mesh(me)
+            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=opt.get('weld', 1e-6))
+            bm.to_mesh(me)
+        finally:
+            bm.free()
         smooth_by_angle(me, angle)
+    for o in objs:
         if opt.get("weighted_normals", True):
             m = o.modifiers.new("a3d_weighted_normal", "WEIGHTED_NORMAL")
             m.keep_sharp = True
@@ -207,7 +209,8 @@ def srgb_to_lin(c):
 
 def hex_rgba(h):
     h = h.lstrip("#")
-    return tuple(srgb_to_lin(int(h[i:i + 2], 16) / 255.0) for i in (0, 2, 4)) + (1.0,)
+    alpha = int(h[6:8], 16) / 255.0 if len(h) == 8 else 1.0
+    return tuple(srgb_to_lin(int(h[i:i + 2], 16) / 255.0) for i in (0, 2, 4)) + (alpha,)
 
 
 def sock(node, name, kind=None, out=False):
@@ -293,6 +296,12 @@ def build_material(spec, radius, procedural=True):
     b.link(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
     base = hex_rgba(spec.get("base_color", "#cccccc"))
+    if base[3] < 1:
+        set_in(bsdf, 'Alpha', base[3])
+        if hasattr(mat, 'surface_render_method'):
+            mat.surface_render_method = 'BLENDED'
+        else:
+            mat.blend_method = 'BLEND'
     metallic = float(spec.get("metallic", 0.0))
     rough = float(spec.get("roughness", 0.5))
     set_in(bsdf, "IOR", float(spec.get("ior", 1.5)))
@@ -441,6 +450,8 @@ def build_material(spec, radius, procedural=True):
 
 
 def assign_material(o, mat):
+    if o.data.users > 1:
+        o.data = o.data.copy()
     o.data.materials.clear()
     o.data.materials.append(mat)
     for p in o.data.polygons:
@@ -452,8 +463,8 @@ def stage_materials(objs, opt, radius):
     procedural = opt.get("procedural", True)
     assigned = {}
     for o in objs:
-        key = part_name(o)
-        spec = table.get(key) or table.get(o.name)
+        key = o.name
+        spec = table.get(key) or table.get(part_name(o))
         if spec is None:
             if opt.get("keep_unassigned", True) and o.data.materials:
                 continue
@@ -497,8 +508,8 @@ def stage_bake(objs, opt):
     setup_cycles(opt.get("bake_samples", 12))
     sc = bpy.context.scene
     sc.render.bake.margin = 8
-    baked = {}
-    for o in objs:
+    baked, files = {}, []
+    for index, o in enumerate(sorted(objs, key=lambda item: item.name)):
         if not o.data.materials or not o.data.materials[0] or not o.data.materials[0].get("a3d_procedural"):
             continue
         if not o.data.uv_layers:
@@ -511,7 +522,9 @@ def stage_bake(objs, opt):
         bpy.ops.object.select_all(action="DESELECT")
         o.select_set(True)
         bpy.context.view_layer.objects.active = o
-        key = part_name(o)
+        key = o.name
+        stem = ''.join(c if c.isalnum() or c in '-_' else '_' for c in key)[:40].strip('_') or 'part'
+        stem = f'{index:04d}_{stem}'
         imgs = {}
         emit = nt.nodes.new("ShaderNodeEmission")
         surf_link_from = bsdf.outputs["BSDF"]
@@ -543,7 +556,9 @@ def stage_bake(objs, opt):
             img.pack()
             if tex_dir:
                 os.makedirs(tex_dir, exist_ok=True)
-                fp = os.path.join(tex_dir, f"{img.name}.png")
+                name = f"{stem}_{ch.lower().replace(' ', '_')}.png"
+                files.append(name)
+                fp = os.path.join(tex_dir, name)
                 img.filepath_raw = fp
                 img.file_format = "PNG"
                 img.save()
@@ -560,6 +575,7 @@ def stage_bake(objs, opt):
                 nt.nodes.remove(n)
         mat["a3d_procedural"] = False
         baked[key] = sorted(imgs)
+    R['texture_files'] = files
     R["baked"] = baked
     R["bake_size"] = size
 
@@ -581,6 +597,15 @@ def look_at(obj, target):
     obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
 
 
+def select_sky(sky):
+    # Blender 5 renamed the Nishita model. Keep the factory default on unknown builds.
+    available = sky.bl_rna.properties["sky_type"].enum_items.keys()
+    for model in ("NISHITA", "MULTIPLE_SCATTERING"):
+        if model in available:
+            sky.sky_type = model
+            break
+
+
 def make_world(w):
     world = bpy.data.worlds.new("a3d_world")
     bpy.context.scene.world = world
@@ -594,7 +619,7 @@ def make_world(w):
     bg.inputs["Strength"].default_value = float(w.get("strength", 1.0))
     if w.get("type") == "sky":
         sky = nt.nodes.new("ShaderNodeTexSky")
-        sky.sky_type = "NISHITA"
+        select_sky(sky)
         sky.sun_elevation = math.radians(w.get("sun_elevation", 30))
         sky.sun_rotation = math.radians(w.get("sun_rotation", 0))
         sky.sun_disc = False
@@ -752,6 +777,8 @@ def stage_render(objs, opt):
     except TypeError:
         pass
     color_management(opt["rig"].get("view", {}))
+    if opt.get("transparent"):
+        sc.render.film_transparent = True
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_mode = "RGBA" if sc.render.film_transparent else "RGB"
     sc.render.image_settings.color_depth = "8"
@@ -767,11 +794,16 @@ def stage_render(objs, opt):
         pivot = bpy.data.objects.new("a3d_pivot", None)
         bpy.context.scene.collection.objects.link(pivot)
         pivot.location = (center.x, center.y, lo.z)
+        # Spin the top of each hierarchy: glTF imports often put the meshes under a parent empty.
+        roots = {}
         for o in objs:
-            if o.parent is None:
-                mw = o.matrix_world.copy()
-                o.parent = pivot
-                o.matrix_world = mw
+            while o.parent is not None:
+                o = o.parent
+            roots[o.name] = o
+        for o in roots.values():
+            mw = o.matrix_world.copy()
+            o.parent = pivot
+            o.matrix_world = mw
         written = []
         d = opt["frames_dir"]
         os.makedirs(d, exist_ok=True)
@@ -819,7 +851,7 @@ def main():
         raise SystemExit("input contains no mesh objects")
     lo, hi = world_bounds(objs)
     radius = max((hi - lo).length / 2, 1e-4)
-    R["parts"] = [part_name(o) for o in objs]
+    R['parts'] = [o.name for o in objs]
     if "cleanup" in stages:
         with timed("cleanup"):
             stage_cleanup(objs, A)

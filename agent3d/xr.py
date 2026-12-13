@@ -84,7 +84,7 @@ def check_keys(traits: dict, where: str, strict: bool) -> list[str]:
               "extras.xr. Edits the JSON chunk only: geometry, skins, animations and extensions stay byte-identical.",
       params=[P("input", "path_in", required=True, help=".glb"),
               P("out", "path_out", required=True, help=".glb (may equal input)"),
-              P("traits", "json", required=True,
+              P("traits", "json", required=True, container="object",
                 help='{selector: {key: value}}; selector = node name, "#<index>" or "*" (every mesh node); '
                      'a null value deletes that key, e.g. {"lid": {"grab": true, "handles": null}}'),
               P("mode", "str", "merge", choices=["merge", "replace"], help="replace drops a node's existing extras.xr first"),

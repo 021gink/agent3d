@@ -15,10 +15,13 @@ Tools: gen.voxel, post.voxel_remesh, post.thicken, post.hollow.
 from __future__ import annotations
 
 import math
+import os
+import threading
+from functools import wraps
 
 import numpy as np
 
-from .core import P, ToolError, available_ram_mb, check_workspace, log, require, tool
+from .core import P, ToolError, available_ram_mb, coerce, log, path_value, require, tool
 from . import meshio
 
 MAX_NODES = 256
@@ -29,6 +32,18 @@ Y_TO_Z = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=float)  # toolkit (+
 
 def _pk():
     return require("picopie", "uv pip install picopie==0.7.0 (bundled in requirements.txt)")
+
+
+_KERNEL_LOCK = threading.Lock()
+
+
+def _serialized(fn):
+    # PicoGK's voxel size is process-wide; locking init alone would invalidate other live grids.
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _KERNEL_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def _session(voxel_mm: float):
@@ -159,38 +174,35 @@ def _decimate(t, target_faces: int, warnings: list):
     return r
 
 
-def _tm_to_pk(t, pk, where: str):
-    """trimesh (already in PicoGK coordinates) -> picopie Mesh; requires closed, consistently wound input."""
+def _require_closed(t, where):
     boundary, nonmanifold = meshio.edges_info(t)
-    if boundary or not t.is_winding_consistent:
+    if boundary or nonmanifold or not t.is_watertight or not t.is_winding_consistent or not abs(t.volume):
         raise ToolError("INPUT_INVALID", f"{where}: mesh is not closed ({boundary} boundary edges, {nonmanifold} non-manifold) or has inconsistent winding",
                         hint="PicoGK voxelization needs a closed solid: run post.watertight first, or post.thicken for open surfaces",
                         details={"boundary_edges": boundary, "nonmanifold_edges": nonmanifold})
-    t = _orient(t.copy())
-    return pk.Mesh.from_arrays(np.asarray(t.vertices, np.float32), np.asarray(t.faces, np.int32))
+
+
+def _tm_to_pk(t, pk, where: str):
+    """trimesh (already in PicoGK coordinates) -> picopie Mesh; requires closed, consistently wound input."""
+    _require_closed(t, where)
+    faces = t.faces if t.volume > 0 else t.faces[:, ::-1]
+    return pk.Mesh.from_arrays(np.asarray(t.vertices, np.float32), np.ascontiguousarray(faces, np.int32))
 
 
 def _vec(node, key, n=3, default=None):
     v = node.get(key, default)
     if v is None:
         raise ToolError("BAD_ARGS", f"voxel node '{node.get('op')}' needs '{key}'")
-    try:
-        v = [float(x) for x in v]
-    except (TypeError, ValueError):
-        raise ToolError("BAD_ARGS", f"'{key}' must be a list of {n} numbers, got {v!r}")
-    if len(v) != n or not all(math.isfinite(x) for x in v):
-        raise ToolError("BAD_ARGS", f"'{key}' must be {n} finite numbers, got {v!r}")
-    return v
+    if not isinstance(v, (list, tuple)):
+        raise ToolError('BAD_ARGS', f'{key} must be a vector')
+    return coerce(P(key, 'floats', required=True, length=n), v)
 
 
 def _num(node, key, default=None, positive=True):
     v = node.get(key, default)
     if v is None:
         raise ToolError("BAD_ARGS", f"voxel node '{node.get('op')}' needs '{key}'")
-    try:
-        v = float(v)
-    except (TypeError, ValueError):
-        raise ToolError("BAD_ARGS", f"'{key}' must be a number, got {v!r}")
+    v = coerce(P(key, 'float', required=True), v)
     if not math.isfinite(v) or (positive and v <= 0):
         raise ToolError("BAD_ARGS", f"'{key}' must be {'> 0' if positive else 'finite'}, got {v}")
     return v
@@ -209,42 +221,80 @@ OPS_LEAF = ["sphere", "capsule", "box", "cylinder", "cone", "pipe", "torus", "be
 OPS_TREE = ["union", "subtract", "intersect", "offset", "shell", "smooth", "infill"]
 
 
+def _preflight(tree, voxel_mm):
+    stack, count = [(tree, 0)], 0
+    while stack:
+        node, depth = stack.pop()
+        count += 1
+        if count > MAX_NODES or depth > 32:
+            raise ToolError('RESOURCE_LIMIT', f'voxel tree exceeds {MAX_NODES} nodes or depth 32')
+        if not isinstance(node, dict) or node.get('op') not in OPS_TREE + OPS_LEAF:
+            raise ToolError('BAD_ARGS', 'unknown or missing voxel op')
+        op = node['op']
+        if op in ('union', 'subtract', 'intersect'):
+            children = node.get('children')
+            if not isinstance(children, list) or len(children) < (1 if op == 'union' else 2):
+                raise ToolError('BAD_ARGS', f'{op}: not enough children')
+            if count + len(children) + len(stack) > MAX_NODES:
+                raise ToolError('RESOURCE_LIMIT', f'voxel tree exceeds {MAX_NODES} nodes')
+            stack.extend((child, depth+1) for child in children)
+        elif op in OPS_TREE:
+            stack.append((node.get('child'), depth+1))
+            if op == 'infill':
+                cell, wall = _num(node, 'cell', 8), _num(node, 'wall', .8)
+                skin = _num(node, 'skin', 1.2, positive=False)
+                if cell < 4*voxel_mm or wall < voxel_mm or wall >= cell/2 or skin < 0:
+                    raise ToolError('BAD_ARGS', 'infill needs cell >= 4 voxels, 1 voxel <= wall < cell/2 and skin >= 0')
+        elif op in ('cylinder', 'cone', 'pipe'):
+            if _vec(node, 'a') == _vec(node, 'b'):
+                raise ToolError('BAD_ARGS', 'axis endpoints coincide')
+            if op == 'pipe' and _num(node, 'r_in') >= _num(node, 'r_out'):
+                raise ToolError('BAD_ARGS', 'pipe needs r_in < r_out')
+            if op == 'cone' and _num(node, 'r2', positive=False) < 0:
+                raise ToolError('BAD_ARGS', 'cone r2 must be non-negative')
+        elif op == 'torus' and not any(_vec(node, 'axis', default=[0,0,1])):
+            raise ToolError('BAD_ARGS', 'zero torus axis')
+        elif op == 'mesh' and (node.get('units', 'm') not in ('m','mm','cm','in') or node.get('up', 'y') not in ('y','z')):
+            raise ToolError('BAD_ARGS', 'mesh units must be m|cm|mm|in and up must be y|z')
+        elif op == 'beams':
+            beams, spheres = _lattice_elements(node)
+            if any(min(r, r2)*2 < voxel_mm for _, _, r, r2 in beams) or any(r*2 < voxel_mm for _, r in spheres):
+                raise ToolError('BAD_ARGS', 'lattice diameters must span at least one voxel')
+
+
 def _lattice_elements(node):
     """Validate a 'beams' node -> ([(a, b, r, r2)], [(center, r)])."""
-    beams, spheres = node.get("beams") or [], node.get("spheres") or []
-    if not beams and not spheres:
+    beams, spheres = node.get('beams', []), node.get('spheres', [])
+    if not isinstance(beams, list) or not isinstance(spheres, list) or not (beams or spheres):
         raise ToolError("BAD_ARGS", "beams node needs 'beams' [[a,b,r(,r2)],...] and/or 'spheres' [[c,r],...]")
     if len(beams) + len(spheres) > 100_000:
         raise ToolError("RESOURCE_LIMIT", "more than 100k lattice elements")
     out_b, out_s = [], []
     for i, bm in enumerate(beams):
-        try:
-            a, b, r = [float(x) for x in bm[0]], [float(x) for x in bm[1]], float(bm[2])
-            r2 = float(bm[3]) if len(bm) > 3 else r
-        except (TypeError, ValueError, IndexError):
-            raise ToolError("BAD_ARGS", f"beam {i} must be [[x,y,z],[x,y,z],r] or [...,r,r2], got {bm!r}")
-        if r <= 0 or r2 <= 0:
-            raise ToolError("BAD_ARGS", f"beam {i} radius must be > 0")
+        if not isinstance(bm, list) or len(bm) not in (3, 4):
+            raise ToolError('BAD_ARGS', f'beam {i} must be [[x,y,z],[x,y,z],r] or [...,r,r2]')
+        a, b = (_vec({}, 'endpoint', default=v) for v in bm[:2])
+        r, r2 = (_num({}, 'radius', default=v) for v in (bm[2], bm[-1]))
+        if a == b:
+            raise ToolError('BAD_ARGS', 'beam endpoints coincide')
         out_b.append((a, b, r, r2))
     for i, sp in enumerate(spheres):
-        try:
-            out_s.append(([float(x) for x in sp[0]], float(sp[1])))
-        except (TypeError, ValueError, IndexError):
-            raise ToolError("BAD_ARGS", f"sphere {i} must be [[x,y,z],r]")
+        if not isinstance(sp, list) or len(sp) != 2:
+            raise ToolError('BAD_ARGS', f'sphere {i} must be [[x,y,z],r]')
+        out_s.append((_vec({}, 'center', default=sp[0]), _num({}, 'radius', default=sp[1])))
     return out_b, out_s
 
 
-def _mesh_leaf(node):
+def _mesh_leaf(node, cache):
     """Load a 'mesh' leaf -> (trimesh, vertices in PicoGK mm / +Z up)."""
-    import os
-
-    path = node.get("path")
-    if not path:
-        raise ToolError("BAD_ARGS", "mesh node needs 'path'")
-    check_workspace(path, "mesh node 'path'")  # a path inside the tree bypasses the typed-parameter check
-    if not os.path.isfile(path):
-        raise ToolError("INPUT_NOT_FOUND", f"mesh not found: {path}")
-    t = meshio.load_mesh(path)
+    path = os.path.realpath(path_value(node.get('path'), 'mesh node path'))
+    if path not in cache:
+        if not os.path.isfile(path):
+            raise ToolError('INPUT_NOT_FOUND', f'mesh not found: {path}')
+        t = meshio.welded(meshio.load_mesh(path))
+        _require_closed(t, path)
+        cache[path] = t
+    t = cache[path]
     units = node.get("units", "m")
     scale = {"m": 1000.0, "cm": 10.0, "mm": 1.0, "in": 25.4}.get(units)
     if scale is None:
@@ -255,7 +305,7 @@ def _mesh_leaf(node):
     return t, v + np.asarray(_vec(node, "translate", default=[0, 0, 0]))
 
 
-def _leaf_bbox(node):
+def _leaf_bbox(node, cache):
     op = node["op"]
     if op == "sphere":
         c, r = np.asarray(_vec(node, "center", default=[0, 0, 0])), _num(node, "r")
@@ -296,12 +346,12 @@ def _leaf_bbox(node):
             hi.append(c + r)
         return np.min(lo, axis=0), np.max(hi, axis=0)
     if op == "mesh":
-        _, v = _mesh_leaf(node)
+        _, v = _mesh_leaf(node, cache)
         return v.min(axis=0), v.max(axis=0)
     raise ToolError("BAD_ARGS", f"unknown voxel op '{op}'", hint=f"ops: {OPS_LEAF + OPS_TREE}")
 
 
-def _declared_bbox(node, depth=0):
+def _declared_bbox(node, depth=0, cache=None):
     """Conservative (min, max) in mm that a tree node can occupy, from its declared parameters only.
 
     gen.voxel budgets on this BEFORE building: every operand of a boolean is materialised in voxels,
@@ -310,20 +360,23 @@ def _declared_bbox(node, depth=0):
     if not isinstance(node, dict) or "op" not in node:
         raise ToolError("BAD_ARGS", f"voxel node must be an object with 'op', got {str(node)[:80]}",
                         hint=f"ops: {OPS_LEAF + OPS_TREE}")
+    if cache is None:
+        cache = {}
+        _preflight(node, 0.)
     if depth > 32:
         raise ToolError("RESOURCE_LIMIT", "voxel tree exceeds depth 32")
     op = node["op"]
     if op in OPS_LEAF:
-        return _leaf_bbox(node)
+        return _leaf_bbox(node, cache)
     if op in ("union", "subtract", "intersect"):
         ch = node.get("children")
         if not isinstance(ch, list) or len(ch) < (1 if op == "union" else 2):
             raise ToolError("BAD_ARGS", f"'{op}' needs 'children' with >= {1 if op == 'union' else 2} nodes")
-        boxes = [_declared_bbox(c, depth + 1) for c in ch]
+        boxes = [_declared_bbox(c, depth + 1, cache) for c in ch]
         return np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0)
     if "child" not in node:
         raise ToolError("BAD_ARGS", f"'{op}' needs 'child'")
-    lo, hi = _declared_bbox(node["child"], depth + 1)
+    lo, hi = _declared_bbox(node["child"], depth + 1, cache)
     if op == "offset":
         d = abs(_num(node, "d", positive=False))
     elif op == "shell":
@@ -340,8 +393,8 @@ def _declared_bbox(node, depth=0):
 
 
 class _Builder:
-    def __init__(self, pk):
-        self.pk = pk
+    def __init__(self, pk, cache):
+        self.pk, self.cache = pk, cache
         import picopie.shapes as S
 
         self.S = S
@@ -369,7 +422,7 @@ class _Builder:
         ch = node.get("children")
         if not isinstance(ch, list) or len(ch) < minimum:
             raise ToolError("BAD_ARGS", f"'{node['op']}' needs 'children' with >= {minimum} nodes")
-        return [self.build(c, depth + 1) for c in ch]
+        return (self.build(c, depth + 1) for c in ch)
 
     # leaves (mm, Z-up)
     def op_sphere(self, n, d):
@@ -423,29 +476,30 @@ class _Builder:
         return self.pk.Voxels.from_lattice(L)
 
     def op_mesh(self, n, d):
-        t, v = _mesh_leaf(n)
-        t = t.__class__(v, t.faces, process=True)
-        return self.pk.Voxels.from_mesh(_tm_to_pk(t, self.pk, f"mesh '{n.get('path')}'"))
+        t, v = _mesh_leaf(n, self.cache)
+        faces = t.faces if t.volume > 0 else t.faces[:, ::-1]
+        mesh = self.pk.Mesh.from_arrays(np.asarray(v, np.float32), np.ascontiguousarray(faces, np.int32))
+        return self.pk.Voxels.from_mesh(mesh)
 
     # tree ops
     def op_union(self, n, d):
         ch = self._children(n, d, 1)
-        r = ch[0]
-        for c in ch[1:]:
+        r = next(ch)
+        for c in ch:
             r.bool_add_(c)
         return r
 
     def op_subtract(self, n, d):
         ch = self._children(n, d, 2)
-        r = ch[0]
-        for c in ch[1:]:
+        r = next(ch)
+        for c in ch:
             r.bool_subtract_(c)
         return r
 
     def op_intersect(self, n, d):
         ch = self._children(n, d, 2)
-        r = ch[0]
-        for c in ch[1:]:
+        r = next(ch)
+        for c in ch:
             r.bool_intersect_(c)
         return r
 
@@ -487,15 +541,14 @@ def _finish(t_zup_mm, out, out_units, color, metallic, roughness, voxel_mm, warn
     if out_units == "m":
         t = t.__class__((np.asarray(t.vertices) @ Y_TO_Z) * 0.001, t.faces, process=False)  # Z-up mm -> Y-up m
     shapes.material(t, color, metallic, roughness)
-    files = meshio.save(t, out)
     st = meshio.stats(t)
     st.update({"engine": "picogk", "picopie_version": getattr(_pk(), "__version__", None),
                "voxel_mm": voxel_mm, "out_units": out_units, "axes": "+Y up" if out_units == "m" else "+Z up"})
     if extra:
         st.update(extra)
-    if not st.get("watertight"):
+    if not st.get('watertight') or not st.get('winding_consistent'):
         raise ToolError("PROCESSING_FAILED", "voxel result is not watertight after cleanup", details=st)
-    return {"outputs": files, "stats": st, "warnings": warnings}
+    return {"outputs": meshio.save(t, out), "stats": st, "warnings": warnings}
 
 
 MAT = [P("color", "str", "#b4b4b4"), P("metallic", "float", 0.0, min=0, max=1), P("roughness", "float", 0.6, min=0, max=1)]
@@ -512,17 +565,20 @@ MAT = [P("color", "str", "#b4b4b4"), P("metallic", "float", 0.0, min=0, max=1), 
               "Raw voxel meshes are dense; result is decimated to target_faces (topology-preserving).",
               "No transforms on primitives: give absolute positions. 'mesh' leaves must be closed (post.watertight first).",
               "Binding is community-maintained (PicoPie, not LEAP 71); single-material output."],
-      params=[P("tree", "json", required=True, help='e.g. {"op":"infill","cell":6,"wall":0.8,"skin":1.2,"child":{"op":"sphere","r":20}}'),
+      params=[P("tree", "json", required=True, container="object", help='e.g. {"op":"infill","cell":6,"wall":0.8,"skin":1.2,"child":{"op":"sphere","r":20}}'),
               P("out", "path_out", required=True),
               P("voxel_mm", "float", 0.4, min=0.02, max=20, help="voxel edge length in mm"),
               P("target_faces", "int", 150000, min=0, help="decimate result to this many faces (0 = keep raw)"),
               P("out_units", "str", "m", choices=["m", "mm"]),
               *MAT])
+@_serialized
 def gen_voxel(tree, out, voxel_mm, target_faces, out_units, color, metallic, roughness):
-    lo, hi = _declared_bbox(tree)
+    _preflight(tree, voxel_mm)
+    cache = {}
+    lo, hi = _declared_bbox(tree, cache=cache)
     _budget(float(np.max(hi - lo)), voxel_mm, "declared model bbox")
     pk = _session(voxel_mm)
-    b = _Builder(pk)
+    b = _Builder(pk, cache)
     try:
         vox = b.build(tree)
     except pk.PicoPieError as e:
@@ -582,12 +638,11 @@ def _save_post(r, snap, out, mesh, s, warnings, extra):
     from .post import restore_visual
 
     restore_visual(r, snap)
-    files = meshio.save(r, out)
     st = meshio.stats(r)
     st.update({"engine": "picogk", "voxel_size": round(1.0 / s, 8), "input_faces": int(len(mesh.faces)), **extra})
-    if not st.get("watertight"):
+    if not st.get('watertight') or not st.get('winding_consistent'):
         raise ToolError("PROCESSING_FAILED", "result is not watertight", details=st)
-    return {"outputs": files, "stats": st, "warnings": warnings}
+    return {"outputs": meshio.save(r, out), "stats": st, "warnings": warnings}
 
 
 @tool("post.voxel_remesh", level="usable",
@@ -600,6 +655,7 @@ def _save_post(r, snap, out, mesh, s, warnings, extra):
       params=[IN, OUT, RES, TF,
               P("offset", "float", 0.0, help="grow (+) / shrink (-) surface, in input units"),
               P("smooth", "float", 0.0, min=0, help="fillet+round radius in input units (0 = none)")])
+@_serialized
 def voxel_remesh(input, out, resolution, target_faces, offset, smooth):
     w: list[str] = []
     mesh, snap, s, c, pk, t = _load_closed(input, resolution, w)
@@ -620,6 +676,7 @@ def voxel_remesh(input, out, resolution, target_faces, offset, smooth):
               "Also works on closed meshes (yields a hollow double wall), but post.hollow is the right tool for that.",
               "thickness must be >= ~2 voxels (longest extent / resolution)."],
       params=[IN, OUT, P("thickness", "float", required=True, min=1e-9, help="wall thickness in input units"), RES, TF])
+@_serialized
 def thicken(input, out, thickness, resolution, target_faces):
     w: list[str] = []
     mesh = meshio.load_mesh(input)
@@ -651,9 +708,14 @@ def thicken(input, out, thickness, resolution, target_faces):
               P("cell", "float", None, min=1e-9, help="gyroid cell size, input units (default: 8 x wall)"),
               P("cell_wall", "float", None, min=1e-9, help="gyroid sheet thickness, input units (default: 0.6 x wall)"),
               RES, TF])
+@_serialized
 def hollow(input, out, wall, infill, cell, cell_wall, resolution, target_faces):
     w: list[str] = []
     mesh, snap, s, c, pk, t = _load_closed(input, resolution, w)
+    if infill == 'gyroid':
+        cell, cell_wall = cell or 8 * wall, cell_wall or .6 * wall
+        if cell * s < 4 or cell_wall * s < 1 or cell_wall >= cell / 2:
+            raise ToolError('BAD_ARGS', 'insufficient gyroid resolution or wall >= half a cell')
     if wall * s < 2:
         raise ToolError("BAD_ARGS", f"wall {wall} is only {wall * s:.2f} voxels", hint=_res_hint(mesh.extents.max(), wall))
     _budget(resolution, 1.0)
@@ -666,11 +728,6 @@ def hollow(input, out, wall, infill, cell, cell_wall, resolution, target_faces):
     if infill == "gyroid":
         import picopie.shapes as S
 
-        cell = cell or 8 * wall
-        cell_wall = cell_wall or 0.6 * wall
-        if cell * s < 4:
-            raise ToolError("BAD_ARGS", f"gyroid cell {cell} is only {cell * s:.2f} voxels at resolution {resolution}",
-                            hint=_res_hint(mesh.extents.max(), cell / 2))
         if cell_wall * s < 1.5:
             w.append(f"gyroid sheet ({cell_wall}) is only {cell_wall * s:.2f} voxels: may break up; raise resolution")
         g = S.ImplicitGyroid(unit_size=cell * s, thickness_ratio=S.ImplicitGyroid.thickness_ratio_for(cell_wall * s, cell * s))
