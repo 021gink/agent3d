@@ -287,7 +287,8 @@ def check_docs_envelope() -> list[str]:
         return ["README.md: envelope example block not found after 'returns the same envelope:'"]
     doc_ok, doc_err = json.loads(m.group(1)), json.loads(m.group(2))
     with tempfile.TemporaryDirectory(prefix="a3d_env_") as td:
-        real_ok = run("gen.primitive", shape="box", out=os.path.join(td, "part.glb"))
+        # Use a dependency-free success tool: this check audits the common envelope, not geometry back ends.
+        real_ok = run("sys.doctor", fast=True)
         real_err = run("post.inspect", input=os.path.join(td, "missing.glb"))
     problems = []
     for what, doc, real in (("success", doc_ok, real_ok), ("failure", doc_err, real_err)):

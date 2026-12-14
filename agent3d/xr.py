@@ -37,7 +37,9 @@ def resolve_nodes(doc: dict, selector: str) -> list[int]:
 
     nodes = doc.get("nodes") or []
     if selector == "*":
-        return sorted(i for i in glbio.world_matrices(doc) if "mesh" in nodes[i])
+        world = glbio.world_matrices(doc)
+        visible = glbio.visible_node_indices(doc, world)
+        return sorted(i for i in visible if "mesh" in nodes[i])
     if selector.startswith("#"):
         try:
             i = int(selector[1:])
@@ -98,8 +100,10 @@ def xr_traits(input, out, traits, mode, strict):
         raise ToolError("BAD_ARGS", "out must be .glb")
     if not isinstance(traits, dict) or not traits:
         raise ToolError("BAD_ARGS", "traits must be a non-empty JSON object {selector: {key: value}}")
-    doc, blob = glbio.read_glb(input)
+    container = glbio.read_glb_container(input)
+    doc, blob = container.doc, container.blob
     nodes = doc.get("nodes") or []
+    labels = glbio.node_labels(doc)
     warnings, touched = [], {}
     for selector, patch in traits.items():
         if not isinstance(patch, dict):
@@ -107,12 +111,15 @@ def xr_traits(input, out, traits, mode, strict):
         warnings += check_keys(patch, selector, strict)
         hits = resolve_nodes(doc, selector)
         if selector != "*" and selector[:1] != "#" and len(hits) > 1:
-            warnings.append(f"{selector!r} matched {len(hits)} nodes; all were updated (use #<index> to pick one)")
+            warnings.append(f"{selector!r} matched nodes {hits}; all were updated (use #<index> to pick one)")
         for i in hits:
             extras = nodes[i].setdefault("extras", {})
             if not isinstance(extras, dict):
                 raise ToolError("INPUT_INVALID", f"node {glbio.node_name(doc, i)!r} has non-object extras")
-            current = {} if mode == "replace" else dict(extras.get("xr") or {})
+            existing = extras.get("xr")
+            if existing is not None and not isinstance(existing, dict):
+                raise ToolError("INPUT_INVALID", f"node {glbio.node_name(doc, i)!r} has non-object extras.xr")
+            current = {} if mode == "replace" else dict(existing or {})
             for key, value in patch.items():
                 if value is None:
                     current.pop(key, None)
@@ -124,9 +131,9 @@ def xr_traits(input, out, traits, mode, strict):
                 extras.pop("xr", None)
                 if not extras:
                     nodes[i].pop("extras")
-            touched[f"{glbio.node_name(doc, i)}#{i}"] = sorted(current)
-    glbio.write_glb(out, doc, blob)
-    summ = glbio.summary(doc, blob)
+            touched[labels[i]] = sorted(current)
+    glbio.write_glb(out, doc, blob, container.chunks)
+    summ = glbio.summary(doc, blob, include_hidden=True)
     return {"outputs": [out], "stats": {"nodes_updated": touched, "xr_traits": summ["xr_traits"]}, "warnings": warnings}
 
 
@@ -154,11 +161,11 @@ def external_uris(doc: dict) -> list[str]:
     return out
 
 
-def readiness(doc: dict, blob: bytes | None, limits: dict) -> dict:
-    """-> {"passed", "checks", "errors", "warnings", "hints", "summary"}; shared by xr.check and ship.check."""
+def readiness(doc: dict, blob: bytes | None, limits: dict, include_hidden: bool = False) -> dict:
+    """Shared delivery gate; hidden nodes are excluded unless explicitly requested."""
     from . import glbio
 
-    s = glbio.summary(doc, blob)
+    s = glbio.summary(doc, blob, include_hidden=include_hidden)
     checks, errors, warnings, hints = {}, [], [], []
 
     def fail(name: str, msg: str, hint: str | None = None):
@@ -216,7 +223,15 @@ def readiness(doc: dict, blob: bytes | None, limits: dict) -> dict:
     nodes = doc.get("nodes") or []
     unknown = {}
     for i, n in enumerate(nodes):
-        xr = (n.get("extras") or {}).get("xr")
+        if not isinstance(n, dict):
+            continue
+        extras = n.get("extras")
+        if extras is None:
+            continue
+        if not isinstance(extras, dict):
+            fail("traits", f"node {glbio.node_name(doc, i)!r}: extras is not an object")
+            continue
+        xr = extras.get("xr")
         if xr is None:
             continue
         if not isinstance(xr, dict):
@@ -256,15 +271,16 @@ def preset_limits(preset: str, tri_budget, max_texture_px, min_size_m, max_size_
               P("max_texture_px", "int", None, min=1),
               P("min_size_m", "float", None, min=0),
               P("max_size_m", "float", None, min=0),
+              P("include_hidden", "bool", False, help="include hidden nodes in geometry budgets and bounds"),
               P("fail", "bool", False, help="raise INPUT_INVALID when any check fails (for pipe.run gates)")],
       limits=["Reads the JSON chunk and image headers only; geometry quality (holes, overlaps) is qa.check's job.",
               "Trait values are not range-checked; three-live clamps them at load (TL202)."])
-def xr_check(input, preset, tri_budget, max_texture_px, min_size_m, max_size_m, fail):
+def xr_check(input, preset, tri_budget, max_texture_px, min_size_m, max_size_m, include_hidden, fail):
     from . import glbio
 
     limits = preset_limits(preset, tri_budget, max_texture_px, min_size_m, max_size_m)
     doc, blob = glbio.read_glb(input)
-    r = readiness(doc, blob, limits)
+    r = readiness(doc, blob, limits, include_hidden=include_hidden)
     if fail and not r["passed"]:
         raise ToolError("INPUT_INVALID", f"not XR-ready ({preset}): " + "; ".join(r["errors"][:3]),
                         hint="; ".join(r["hints"][:3]) or None, details=r)
@@ -280,11 +296,12 @@ def xr_check(input, preset, tri_budget, max_texture_px, min_size_m, max_size_m, 
               P("out", "path_out", required=True, help=".usdz"),
               P("preset", "str", "mobile-ar", choices=sorted(XR_PRESETS)),
               P("force", "bool", False, help="convert even when the readiness check fails (errors become warnings)"),
+              P("include_hidden", "bool", False, help="include hidden nodes in the readiness gate"),
               P("timeout_s", "float", 300.0, min=1, max=3600)],
       limits=["Quick Look honours geometry, PBR materials and skeletal/transform animation; extras.xr traits are carried "
               "for three-live's RealityKit runtime only."],
       requires=[CLI_REQUIRES])
-def xr_usdz(input, out, preset, force, timeout_s):
+def xr_usdz(input, out, preset, force, include_hidden, timeout_s):
     from . import glbio, live
 
     if os.path.splitext(input)[1].lower() != ".glb":
@@ -292,15 +309,14 @@ def xr_usdz(input, out, preset, force, timeout_s):
     if os.path.splitext(out)[1].lower() != ".usdz":
         raise ToolError("BAD_ARGS", "out must be .usdz")
     doc, blob = glbio.read_glb(input)
-    r = readiness(doc, blob, dict(XR_PRESETS[preset]))
+    r = readiness(doc, blob, dict(XR_PRESETS[preset]), include_hidden=include_hidden)
     warnings = list(r["warnings"])
     if not r["passed"]:
         if not force:
             raise ToolError("INPUT_INVALID", f"not XR-ready ({preset}): " + "; ".join(r["errors"][:3]),
                             hint=("; ".join(r["hints"][:3]) or "fix the asset") + "; or pass --force", details=r)
         warnings = [f"forced past: {e}" for e in r["errors"]] + warnings
-    live.convert(input, out, "usdz", timeout_s)
-    stats = live.usdz_stats(out)
+    stats = live.convert(input, out, "usdz", timeout_s)
     if stats["compressed_entries"]:
         warnings.append(f"USDZ has compressed entries {stats['compressed_entries'][:5]}: AR Quick Look requires stored entries")
     stats.update({"preset": preset, "readiness_passed": r["passed"], "source_triangles": r["summary"]["triangles"]})

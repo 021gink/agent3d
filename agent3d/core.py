@@ -509,6 +509,25 @@ def write_atomic(path: str, data: bytes) -> None:
             f.write(data)
 
 
+def write_exclusive(path: str, data: bytes, mode: int = 0o600) -> None:
+    """Create a file exactly once; raise FileExistsError if another process reserved the same path."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(path, flags, mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+
+
 def available_ram_mb() -> int:
     try:
         with open("/proc/meminfo") as f:

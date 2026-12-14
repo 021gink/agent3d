@@ -42,17 +42,35 @@ Scene scripts are plain Three.js with a pre-defined `scene` and `THREE` (includi
 
 ## Tripo (`tripo.*`)
 
-1. `tripo.plan` - free, no key needed: model, payload, chain steps, deliverables, `generation_credits_estimate`.
-2. `tripo.generate --out dir/ --max_credits N` - refuses above the estimate, submits, writes `dir/tripo_task.json`
-   **before** waiting, then watches, downloads and checks the GLB. `--wait false` returns right after journaling.
-3. Interrupted or timed out: `tripo.task --out dir/ --wait true --download true` resumes the same task.
-4. `tripo.generate` refuses any `--out` that already has a journal: retries can never pay twice.
+1. `tripo.plan` - free, no key needed: resolved model, payload, processing steps, deliverables and the CLI's
+   `generation_credits_estimate`. That field prices generation only; it is not a complete quote for later chain steps.
+2. `tripo.generate --out dir/ --max_credits N` - the limit is enforced before creating a submission reservation. It
+   accepts a `total_credits_estimate`, or a generation estimate plus an explicit price for every following step;
+   otherwise it refuses the paid submit. It does not guess missing prices. Do not use `--max_credits` as a budget guard
+   for an unpriced chain.
+3. Before the paid CLI call, the output directory receives an exclusive `.tripo-submit.lock` and a
+   `tripo_task.json` with status `submitting`. This prevents two concurrent callers from submitting to the same
+   directory. Once the CLI returns, the journal stores the primary task ID, source ID, chain / credit-breakdown task
+   IDs, and every local output path (candidate models, `model_file`, preview and task metadata).
+4. Interrupted or timed out after a task ID is known: `tripo.task --out dir/ --wait true --download true` resumes the
+   journaled task. For chain jobs, `--task_id` may select any ID recorded in `chain_task_ids`.
+5. If the submit request may have reached Tripo but no usable response came back, the journal becomes
+   `submission_unknown` and the reservation is deliberately retained. Do **not** delete the lock or resubmit; check
+   task history first, then resume with the recovered task ID. A stale `submitting` journal is treated the same way.
+6. A directory containing a journal is never reused for a new generation. Choose a new `--out` for a new paid job.
+
+Journal schema: `agent3d.tripo-task/1`; it records the canonical output directory, CLI version, task IDs, status, quote,
+credit usage and relative artifact paths. Corrupt or mismatched journals are errors, not empty state. Legacy journals are
+accepted only when their required task fields are valid.
 
 Errors: no key -> `DEPENDENCY_MISSING`; HTTP 402 -> `RESOURCE_LIMIT`; failed task (refunded) -> `PROCESSING_FAILED`;
 unknown task id -> `BAD_ARGS`. `TRIPO_API_BASE_URL` must be a host without `/v3`.
 
 ## Shipping (`ship.*`)
 
-`ship.check --preset web|mobile|xr [--require_traits true] [--fail true]` gives one verdict. `ship.bundle` copies files
-flat into an empty directory (or replaces a previous bundle), gates every GLB, and writes `manifest.json` last
-(schema `agent3d.bundle/1`, bytes + SHA-256 per file). `ship.verify` reports missing, changed and extra files.
+`ship.check --preset web|mobile|xr [--require_traits true] [--fail true]` gives one verdict. `ship.bundle` uses the same
+gate and also accepts `--require_traits true`; it rejects duplicate input entries and refuses to replace a prior bundle
+that fails verification or contains unregistered files. It copies into a unique staging directory, compares each delivered
+file byte-for-byte by size and SHA-256, writes `manifest.json` last (schema `agent3d.bundle/1`), and verifies the stage.
+The complete directory is then renamed into place; if publication fails, the prior package is restored from its rollback
+point. `ship.verify` checks missing, changed, duplicate and extra entries. `sample-release/` is a maintained verified fixture.

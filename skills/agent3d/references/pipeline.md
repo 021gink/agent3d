@@ -30,18 +30,25 @@
 | shape | `tripo.plan` / `tripo.generate` / `tripo.task` | cloud text/image -> 3D (credits; plan is free), resume by journal | plan < 1 s, generate 1-5 min |
 | shape | `tripo.balance` | Tripo credit balance (available / frozen) before a paid run | ~1 s |
 | xr | `xr.traits` | grab / anchor / billboard / explode / lod ... into `extras.xr` (JSON chunk only) | < 1 s |
-| check | `xr.check` | XR readiness: scale + unit guess, floor contact, budgets, self-contained, trait keys | < 1 s |
+| check | `xr.check` | XR readiness: scale + unit guess, visible geometry, KTX2 dimensions, budgets, self-contained, trait keys (`include_hidden=true` opts into hidden meshes) | < 1 s |
 | check | `live.validate` | three-live TLxxx diagnostics for Three.js scene scripts | ~1 s |
-| render | `live.render` | three-live quad sheet / GIF turntable / reference diff | 1-5 s |
+| render | `live.render` | three-live quad sheet / GIF turntable / reference diff (decoded before publish) | 1-5 s |
 | check | `live.sim` | deterministic interaction run, `expect_events` assertions | ~1 s |
 | ship | `live.compile`, `xr.usdz` | scene script -> GLB/USDZ; GLB -> USDZ (gated) | ~1 s |
 | ship | `ship.check` | single delivery verdict for web / mobile / xr | < 1 s |
-| ship | `ship.bundle`, `ship.verify` | release folder + `manifest.json` (SHA-256), integrity check | < 1 s |
+| ship | `ship.bundle`, `ship.verify` | staged release folder + byte-verified `manifest.json`, atomic replacement / rollback | < 1 s |
 | escape | `blender.script` | any bpy code headless | - |
 | orchestrate | `pipe.run` | multi-step recipes, `preset=hero_asset` | sum of steps |
 
+`xr.check` and the readiness gate in `xr.usdz` exclude hidden nodes and their descendants from geometry, scale and
+triangle budgets by default. Set `include_hidden=true` only when those meshes are deliberately part of the delivery
+scope. `xr.traits` selector `*` also skips hidden mesh nodes; an explicit name or `#<index>` can still target one.
+
 `pipe.run` can gate a recipe on XR or delivery: put `{"tool": "xr.check", "args": {"input": "...", "fail": true}}` or
 `{"tool": "ship.check", "args": {"input": "...", "preset": "xr", "fail": true}}` before the export step.
+`ship.bundle` uses the same gate for every staged GLB and accepts `require_traits=true` to require `extras.xr`; repeated
+entries, unregistered files in an existing bundle and copied-byte hash mismatches are rejected. A replacement is staged
+and verified as a whole before directory rename; if publish fails, the previous bundle is restored.
 
 ## Render quality knobs (render.studio)
 
@@ -58,3 +65,22 @@
 - Viewer: RoomEnvironment PMREM IBL, AgX tone mapping, PCF soft shadows, orbit controls, Draco + Meshopt decoders.
 - `stats.three` is what a real engine sees: if `meshes_without_uv > 0` or `textures == 0` after look.apply, baking failed.
 - Packaged viewer is plain static files; serve with any HTTP server. `offline=false` uses the jsDelivr CDN for three.
+
+`live.compile` validates staged GLB structure or USDZ root / storage / 64-byte alignment / CRC before replacing an
+existing artifact. Render outputs and JSON reports use per-call staging paths, so concurrent calls do not share temporary
+filenames or expose partially written files.
+
+
+## Tripo paid-task safety
+
+`tripo.generate` creates an exclusive reservation and a `submitting` journal in the target output directory before the
+paid CLI call. Same-directory concurrent submissions are rejected. A `tripo_task.json` is never treated as empty if
+its JSON, schema, task IDs or recorded output directory are corrupt or mismatched. After a successful CLI response, the
+journal stores all task IDs reported by the result / chain / credit breakdown and every candidate / preview / metadata
+file. `tripo.task` can resume the primary or another journaled chain task ID.
+
+`--max_credits` is a hard pre-submit guard, not a best-effort warning: it requires a total quote or a generation quote
+plus explicit prices for all subsequent chain steps. The CLI's `generation_credits_estimate` alone does not price a
+chain. When a submit may have reached Tripo but the response is lost, the journal is marked `submission_unknown` and
+the reservation is retained; inspect task history before manually recovering the task ID. Never remove that lock and
+retry blindly. Use a fresh output directory for a new paid task.

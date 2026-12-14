@@ -71,20 +71,23 @@ XR, three-live and delivery:
 
 ```bash
 bin/a3d xr.traits --input gear.glb --out gear_xr.glb --traits '{"*": {"grab": "1-hand", "dimensions": true}}'
-bin/a3d xr.check --input gear_xr.glb --preset mobile-ar             # scale (+ unit guess), budgets, self-contained, trait keys
-bin/a3d xr.usdz --input gear_xr.glb --out gear.usdz                 # gated by xr.check, converted by three-live
+bin/a3d xr.check --input gear_xr.glb --preset mobile-ar             # scale, budgets, KTX2 dimensions, visible geometry, self-contained
+bin/a3d xr.check --input gear_xr.glb --include_hidden true          # explicitly include hidden nodes in geometry budgets
+bin/a3d xr.usdz --input gear_xr.glb --out gear.usdz                 # gated by xr.check; hidden geometry excluded unless requested
 bin/a3d live.validate --input scene.js                              # three-live TLxxx diagnostics for a Three.js scene script
-bin/a3d live.compile --input scene.js --out scene.glb               # userData.xr -> extras.xr, KHR_interactivity
+bin/a3d live.compile --input scene.js --out scene.glb               # validate GLB before replacing an existing output
 bin/a3d live.sim --input scene.js --actions '[{"at":0.2,"type":"select","target":"lid"}]' --expect_events '["select:lid"]'
 bin/a3d ship.check --input gear_xr.glb --preset xr --require_traits true
-bin/a3d ship.bundle --files '["gear_xr.glb","gear.usdz"]' --out_dir release/ --preset xr
+bin/a3d ship.bundle --files '["gear_xr.glb","gear.usdz"]' --out_dir release/ --preset xr --require_traits true
 bin/a3d ship.verify --bundle release/
 bash examples/xr_delivery/run.sh                                    # the whole chain above, stops at the first failed gate
 
 # cloud generation (costs credits): plan is free, generate journals the task so an interruption never pays twice
 bin/a3d tripo.plan --input "a weathered brass ship's compass" --scenario ar-web
 bin/a3d tripo.generate --input "a weathered brass ship's compass" --out compass/ --max_credits 150
-bin/a3d tripo.task --out compass/ --wait true --download true       # resume after an interruption
+bin/a3d tripo.task --out compass/ --wait true --download true       # resume the journaled task after an interruption
+# A max_credits guard refuses missing generation quotes or unpriced follow-up chain steps.
+# Ambiguous submits retain compass/.tripo-submit.lock; check Tripo task history before any retry.
 ```
 
 Anything the built-in tools don't cover (rigging, geometry nodes, animation) goes through `blender.script` with an agent-written bpy file:
@@ -125,9 +128,9 @@ Failures return `{"ok": false, "tool": "...", "error": {"code": "...", "message"
 | `web.*` | deployable three.js viewer (orbit, beauty/clay/normals/wire, same rig names), offline-vendored or CDN |
 | `blender.*` | run agent-written bpy scripts headless |
 | `pipe.*` | multi-step recipes with `${id.outputs.0}` references; `hero_asset` preset |
-| `xr.*` | three-live XR traits written losslessly to `extras.xr` (BIN chunk byte-identical), XR readiness presets (mobile-ar / headset / desktop-xr), gated USDZ export |
+| `xr.*` | three-live XR traits written losslessly to `extras.xr` (BIN and unknown GLB chunks byte-identical), XR readiness presets (mobile-ar / headset / desktop-xr), gated USDZ export |
 | `live.*` | google/three-live CLI: validate Three.js scene scripts (TL1xx-TL6xx), compile to GLB/USDZ, headless render sheets / turntables / reference diffs, deterministic interaction simulation with event assertions |
-| `tripo.*` | Tripo cloud text/image -> 3D via the official CLI: free dry-run plans with credit estimate, `max_credits` guard, journaled submit/watch/download, resume |
+| `tripo.*` | Tripo cloud text/image -> 3D via the official CLI: complete-quote `max_credits` guard, exclusive pre-submit reservation, schema-checked journal, multi-candidate / chain recovery |
 | `ship.*` | delivery gate (web / mobile / xr), bundle with `manifest.json` (bytes + SHA-256, gate verdicts), bundle verification |
 | `img.*` | silhouette extrusion, relief, image-to-3D |
 | `ext.*` | hosted image-to-3D (TRELLIS on fal.ai, needs `FAL_KEY`); returns `EXTERNAL_UNAVAILABLE` without it |
